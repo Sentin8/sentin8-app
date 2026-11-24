@@ -8,7 +8,8 @@
       "telemetry_property": {
         "slug": "app",
         "name": "Sentin8:App Platform Telemetry"
-      }
+      },
+      "exposure": "external"
     }
   ]
 }

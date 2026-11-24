@@ -174,6 +174,7 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
         service_type: "sentin8:app",
         subdomain: "app",
         health_path: "/v1/health",
+        exposure: "external",
         admin_scopes: &[
             // Granular vocabulary: handlers gate
             // store management on `sentin8:app:store:*` and instances on

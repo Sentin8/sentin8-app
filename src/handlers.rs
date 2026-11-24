@@ -1132,7 +1132,7 @@ pub async fn setup_instance(
         let mut tx = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context_ext(&mut tx, &a).await;
         let row = sqlx::query(
-            r#"SELECT oauth_defaults, supports_dcr
+            r#"SELECT oauth_defaults, supports_dcr, visibility
                  FROM store_listings WHERE id = $1"#,
         )
         .bind(req.listing_id)
@@ -1142,6 +1142,44 @@ pub async fn setup_instance(
         tx.commit().await.map_err(err_db)?;
         row
     };
+
+    // TLS-EXPOSURE-1 (acme DESIGN §4.1b): publish this instance's
+    // certificate exposure. A `public` listing is installed for
+    // unmanaged browsers, so its hostnames must be served by a public CA;
+    // `env`/`usr` listings stay on the platform CA. Best-effort: a Valkey
+    // outage must not fail an install - the map is refreshed on the next
+    // successful publish, and the platform-CA default is the safe one.
+    {
+        let visibility = listing_row
+            .as_ref()
+            .and_then(|r| r.try_get::<String, _>("visibility").ok())
+            .unwrap_or_default();
+        let exposure = if visibility == "public" {
+            sentin8::auth::workload_registry::Exposure::External
+        } else {
+            sentin8::auth::workload_registry::Exposure::Internal
+        };
+        let owner = format!("app-instance:{instance_id}");
+        let hosts = vec![
+            (hostname.clone(), exposure),
+            (sentin8_bff_hostname.clone(), exposure),
+        ];
+        let valkey_url = std::env::var("VALKEY_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(sentin8::config::service_valkey_url);
+        if let Err(e) = sentin8::auth::workload_registry::publish_exposure(
+            &valkey_url, &owner, &hosts,
+        )
+        .await
+        {
+            tracing::warn!(
+                error = %e,
+                %hostname,
+                "app: exposure publish failed (install continues; hostname stays platform-CA)"
+            );
+        }
+    }
     let scopes: Vec<String> = listing_row
         .as_ref()
         .and_then(|r| r.try_get::<serde_json::Value, _>("oauth_defaults").ok())
