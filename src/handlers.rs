@@ -1371,14 +1371,33 @@ pub async fn setup_instance(
             }
         }
 
-        // Staff-mode CIBA client (BFF design - the CIBA backchannel client at
-        // the CUSTOMER env's auth). The sign-in client above was registered at
-        // the staff auth (auth_domain); CIBA bc-authorize targets the CUSTOMER
-        // env's auth (where the customer accounts live), so the SAME instance
-        // client must exist there too. Public PKCE, same redirect callback.
-        // Non-fatal: CIBA flows fail with a clear error until this lands - the
-        // flag is re-provisioned on the next install retry.
-        if !auth_domain.is_empty() {
+        // CIBA client at the CUSTOMER env's auth (BFF design - the CIBA
+        // backchannel client).
+        //
+        // This is UNCONDITIONAL. It used to be guarded by
+        // `if !auth_domain.is_empty()`, which silently removed CIBA from any
+        // instance provisioned WITHOUT an `auth_url` - which is every
+        // env-scoped instance, i.e. the mobile and web app instances that rely
+        // on the platform Auth (design D8). Such an instance then had
+        // `ciba_oauth_client_id = ''`, so the BFF fell back to the SIGN-IN
+        // client for the signing identity; the sign-in client is registered
+        // with `jwks: None` (see `register_signin_client_with_retry`), so
+        // Sentin8:Auth had no key to verify the signed request object against
+        // and every `/delegate/start` failed with
+        //   invalid_request_object: request object signature verification failed
+        // which looks like a key-rotation problem and is really a provisioning
+        // gap.
+        //
+        // Registering at `resolve_env_sentin8_auth_url` is correct for BOTH
+        // shapes: staff-mode instances target the customer env auth (which
+        // differs from their staff auth), and env-scoped instances resolve to
+        // the same customer auth they already use for sign-in. The CIBA client
+        // is separate either way because it carries the CIBA signing JWKS and
+        // the ciba grant.
+        //
+        // Non-fatal on failure: install continues, and CIBA fails with a clear
+        // error until a retry lands.
+        {
             let customer_auth_url = resolve_env_sentin8_auth_url(&state, org_id, env_id).await;
             // The CIBA caller's signing key: when the deployment configures
             // `SENTIN8_BFF_CIBA_KEY_PEM` (the SAME path the BFF reads), the
