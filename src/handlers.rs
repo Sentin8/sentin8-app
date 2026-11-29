@@ -907,14 +907,19 @@ pub struct SetupRequest {
     /// scheme stripped). Used for OIDC sign-in.
     #[serde(default)]
     pub auth_url: Option<String>,
-    /// When true, public sign-up is visible. When false, only SSO
-    /// is available. Defaults to true.
-    #[serde(default = "default_true")]
+    /// When true, public sign-up is visible. When false, only sign-in is
+    /// available.
+    ///
+    /// Defaults to FALSE, and that default is a security decision. Every app
+    /// the platform installs is an employee surface - a service desk, a
+    /// governance console, a banking back office - reached only by people the
+    /// organisation has already registered and granted the instance's role.
+    /// Defaulting this to true advertised a public registration door on all
+    /// 333 existing instances: a self-service path the instance gate then
+    /// refuses, which is both a misleading advert and an unnecessary attack
+    /// surface. A customer-facing app asks for it explicitly.
+    #[serde(default)]
     pub allow_signup: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// The created instance summary.
