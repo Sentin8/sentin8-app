@@ -20,7 +20,7 @@ use crate::auth;
 use crate::config::AppConfig;
 use crate::steps::{self, StepExecuteRequest, StepExecuteResponse};
 use sentin8::middleware::health::LiveHealth;
-use sentin8::rfw::response::AdminUiResponse;
+use sentin8::sdui::response::AdminUiResponse;
 
 // ── Typed read models ────────────────────────────────────────
 
@@ -935,7 +935,7 @@ pub struct SetupResponse {
     path = "/v1/app/setup",
     request_body = SetupRequest,
     responses(
-        (status = 200, description = "Instance created (RFW redirect)"),
+        (status = 200, description = "Instance created (SDUI redirect)"),
         (status = 403, description = "Missing app:instances:write scope"),
     ),
     security(("sentin8:app:instances:write" = [])),
@@ -1633,7 +1633,7 @@ pub async fn setup_instance(
         &instance_id.to_string(),
     )
     .await;
-    // Return an RFW redirect so Dash navigates to the instances page.
+    // Return an SDUI redirect so Dash navigates to the instances page.
     Ok(Json(AdminUiResponse::redirect("instances")))
 }
 

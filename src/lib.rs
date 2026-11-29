@@ -8,7 +8,7 @@
 
 #![deny(missing_docs)]
 
-/// Admin UI (RFW) handlers.
+/// Admin UI (SDUI) handlers.
 pub mod admin_ui;
 /// Bearer token verification.
 pub mod auth;

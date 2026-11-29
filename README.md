@@ -55,7 +55,7 @@ graph TD
         N[Daily telemetry - Stat counters] --> O[Spend/usage dashboards]
     end
     subgraph Admin
-        P[RFW admin UI] --> Q[Instances, domains, feature flags, status]
+        P[SDUI admin UI] --> Q[Instances, domains, feature flags, status]
     end
 ```
 
