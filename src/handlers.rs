@@ -87,10 +87,14 @@ pub struct AppRuntimeContext {
     pub app_name: String,
     /// App description.
     pub app_description: String,
-    /// Merged org+env logo URL.
+    /// Merged org+env+app logo URL.
     pub logo_url: Option<String>,
     /// Merged icon URL.
     pub logo_icon_url: Option<String>,
+    /// Merged light-theme logo URL.
+    pub logo_url_light: Option<String>,
+    /// Merged light-theme icon URL.
+    pub logo_icon_url_light: Option<String>,
     /// Merged primary color.
     pub primary_color: Option<String>,
     /// Merged accent color.
@@ -1921,7 +1925,14 @@ pub async fn runtime_context(
     let org_id: Uuid = row.get("org_id");
     let env_id: Uuid = row.get("env_id");
     // Story - fetch merged org→env branding from sentin8_sys_branding.
-    let branding = fetch_merged_branding(&state.pool, org_id, env_id)
+    // The app layer keys on the instance's OAuth client id - the same id the
+    // hosted UI carries on the authorize request.
+    let instance_client_id: String = row
+        .try_get::<Option<String>, _>("oauth_client_id")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let branding = fetch_merged_branding(&state.pool, org_id, env_id, Some(&instance_client_id))
         .await
         .unwrap_or_default();
     // Fetch the env's auth_domain (set by the org admin via Dash UI).
@@ -2016,9 +2027,11 @@ pub async fn runtime_context(
         backend_url: row.try_get::<String, _>("backend_url").unwrap_or_default(),
         app_name: row.try_get::<String, _>("app_name").unwrap_or_default(),
         app_description: row.try_get::<String, _>("description").unwrap_or_default(),
-        // Branding (merged org→env)
+        // Branding (merged org -> env -> app)
         logo_url: branding.logo_url,
         logo_icon_url: branding.logo_icon_url,
+        logo_url_light: branding.logo_url_light,
+        logo_icon_url_light: branding.logo_icon_url_light,
         primary_color: branding.primary_color,
         accent_color: branding.accent_color,
         font_family: branding.font_family,
@@ -3080,6 +3093,8 @@ async fn register_signin_client_with_retry(
 struct MergedBranding {
     logo_url: Option<String>,
     logo_icon_url: Option<String>,
+    logo_url_light: Option<String>,
+    logo_icon_url_light: Option<String>,
     primary_color: Option<String>,
     accent_color: Option<String>,
     font_family: Option<String>,
@@ -3094,53 +3109,61 @@ struct MergedBranding {
 /// Same-connection tenant context - the branding table's RLS gates
 /// on `sentin8_context_initialized`; both reads run on ONE connection
 /// with the env context set.
+const BRANDING_COLS: &str =
+    "logo_url, logo_icon_url, logo_url_light, logo_icon_url_light, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url";
+
+/// Fetch merged org -> env -> app branding from `sys.branding`.
+///
+/// Layers merge per field with non-empty-wins precedence, most specific last.
+/// `app_id` is the instance's OAuth `client_id`; when empty the app layer is
+/// skipped (sentin8-sys DESIGN §3.1).
 async fn fetch_merged_branding(
     pool: &sqlx::PgPool,
     org_id: Uuid,
     env_id: Uuid,
+    app_id: Option<&str>,
 ) -> Result<MergedBranding, sqlx::Error> {
     let mut conn = pool.begin().await?;
     let _ = sqlx::query("SELECT sentin8_set_tenant_context($1, '', '', '', false, false)")
         .bind(env_id)
         .execute(&mut *conn)
         .await;
-    // Org-level branding (scope='org', env_id IS NULL).
-    let org_row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-             FROM sys.branding
-            WHERE org_id = $1 AND scope = 'org' AND env_id IS NULL"#,
-    ).bind(org_id).fetch_optional(&mut *conn).await?;
-    // Env-level branding (scope='env', env_id = $2).
-    let env_row = sqlx::query(
-        r#"SELECT logo_url, logo_icon_url, primary_color, accent_color, font_family, theme_mode, custom_css, sign_in_text, privacy_url, terms_url
-             FROM sys.branding
-            WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"#,
-    ).bind(env_id).fetch_optional(&mut *conn).await?;
+    let org_row = sqlx::query(&format!(
+        "SELECT {BRANDING_COLS} FROM sys.branding WHERE org_id = $1 AND scope = 'org' AND env_id IS NULL"
+    )).bind(org_id).fetch_optional(&mut *conn).await?;
+    let env_row = sqlx::query(&format!(
+        "SELECT {BRANDING_COLS} FROM sys.branding WHERE org_id = $1 AND env_id = $2 AND scope = 'env'"
+    )).bind(org_id).bind(env_id).fetch_optional(&mut *conn).await?;
+    let app_row = match app_id.filter(|s| !s.is_empty()) {
+        Some(id) => sqlx::query(&format!(
+            "SELECT {BRANDING_COLS} FROM sys.branding WHERE org_id = $1 AND env_id = $2 AND app_id = $3 AND scope = 'app'"
+        )).bind(org_id).bind(env_id).bind(id).fetch_optional(&mut *conn).await?,
+        None => None,
+    };
     drop(conn);
-    let pick = |org: &Option<sqlx::postgres::PgRow>,
-                env: &Option<sqlx::postgres::PgRow>,
-                col: &str|
-     -> Option<String> {
-        env.as_ref()
-            .and_then(|r| r.try_get::<Option<String>, _>(col).ok())
-            .flatten()
-            .or_else(|| {
-                org.as_ref()
-                    .and_then(|r| r.try_get::<Option<String>, _>(col).ok())
-                    .flatten()
-            })
+    let layers = [org_row, env_row, app_row];
+    let pick = |col: &str| -> Option<String> {
+        layers.iter().rev().find_map(|layer| {
+            layer
+                .as_ref()
+                .and_then(|r| r.try_get::<Option<String>, _>(col).ok())
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
     };
     Ok(MergedBranding {
-        logo_url: pick(&org_row, &env_row, "logo_url"),
-        logo_icon_url: pick(&org_row, &env_row, "logo_icon_url"),
-        primary_color: pick(&org_row, &env_row, "primary_color"),
-        accent_color: pick(&org_row, &env_row, "accent_color"),
-        font_family: pick(&org_row, &env_row, "font_family"),
-        theme_mode: pick(&org_row, &env_row, "theme_mode"),
-        custom_css: pick(&org_row, &env_row, "custom_css"),
-        sign_in_text: pick(&org_row, &env_row, "sign_in_text"),
-        privacy_url: pick(&org_row, &env_row, "privacy_url"),
-        terms_url: pick(&org_row, &env_row, "terms_url"),
+        logo_url: pick("logo_url"),
+        logo_icon_url: pick("logo_icon_url"),
+        logo_url_light: pick("logo_url_light"),
+        logo_icon_url_light: pick("logo_icon_url_light"),
+        primary_color: pick("primary_color"),
+        accent_color: pick("accent_color"),
+        font_family: pick("font_family"),
+        theme_mode: pick("theme_mode"),
+        custom_css: pick("custom_css"),
+        sign_in_text: pick("sign_in_text"),
+        privacy_url: pick("privacy_url"),
+        terms_url: pick("terms_url"),
     })
 }
 
