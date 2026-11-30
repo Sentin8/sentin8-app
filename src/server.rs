@@ -193,6 +193,14 @@ pub fn routes(
             "/v1/app/admin/instances/{id}/oauth-client",
             get(handlers::get_instance_oauth_client),
         )
+        // Re-apply the listing's declared scopes to an installed instance.
+        // Without this a scope added to a listing never reaches an instance
+        // that is already installed - the only other path is a reinstall, which
+        // throws away the instance's identity for a scope change.
+        .route(
+            "/v1/app/admin/instances/{id}/reconcile",
+            post(handlers::reconcile_instance),
+        )
         // Flow internal endpoint (Story)
         .route(
             "/v1/internal/steps/execute",

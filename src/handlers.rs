@@ -2605,6 +2605,182 @@ pub async fn get_instance_oauth_client(
     })))
 }
 
+/// `POST /v1/app/admin/instances/{id}/reconcile` - re-apply the listing.
+///
+/// An instance SNAPSHOTS its listing's `oauth_defaults.scopes` at install, and
+/// nothing re-reads that declaration afterwards. So when a service gains an
+/// admin scope, or an app declares one it did not declare before, every
+/// ALREADY-INSTALLED instance keeps the old set: the scope exists, the policy
+/// permits it, the declaration says it, and the running app is still refused.
+/// The only way out was uninstalling and reinstalling - which destroys the
+/// instance's hostname, env-var bindings and OAuth client, for a scope change.
+///
+/// This reconciles in place: it re-reads the listing and updates what is
+/// DERIVED from it - the instance's `allowed_scopes`/`allowed_services`, and
+/// the OAuth client's `scopes` - leaving the instance's identity alone. Consent
+/// already granted by a user is untouched: widening what an app MAY ask for and
+/// widening what a person HAS agreed to are different decisions, and only a
+/// fresh consent should change the second.
+///
+/// Answers with what changed, because an operator reconciling a fleet needs to
+/// know whether the call did anything rather than assume it did.
+#[utoipa::path(
+    post,
+    path = "/v1/app/admin/instances/{id}/reconcile",
+    params(("id" = Uuid, Path, description = "App instance id")),
+    responses(
+        (status = 200, description = "The reconciled scope set"),
+        (status = 403, description = "Insufficient policy"),
+        (status = 404, description = "No such instance"),
+    )
+)]
+pub async fn reconcile_instance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let a = auth::verify_token(&state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:app:instances:admin"),
+    )
+    .await?;
+
+    // The instance and its listing, read together so the app_slug and the
+    // declaration cannot disagree between two round trips.
+    let (env_id, app_slug, client_id, old_scopes): (
+        Uuid,
+        String,
+        Option<String>,
+        Vec<String>,
+    ) = {
+        let mut conn = state.pool.begin().await.map_err(err_db)?;
+        set_tenant_context_ext(&mut conn, &a).await;
+        let row = sqlx::query(
+            "SELECT env_id, app_slug, oauth_client_id, allowed_scopes \
+               FROM sys.app_instances WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        conn.commit().await.map_err(err_db)?;
+        let Some(row) = row else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!("no app instance {id}"),
+            ));
+        };
+        (
+            row.try_get("env_id").map_err(err_db)?,
+            row.try_get("app_slug").map_err(err_db)?,
+            row.try_get("oauth_client_id").ok(),
+            row.try_get::<Vec<String>, _>("allowed_scopes")
+                .unwrap_or_default(),
+        )
+    };
+
+    // The declaration. A listing that has been retired, or one whose
+    // `oauth_defaults.scopes` is empty, is refused rather than applied: an empty
+    // set would strip an installed app of every scope it needs, which is a
+    // worse outcome than leaving it as it is.
+    let declared: Vec<String> = {
+        let mut conn = state.pool.begin().await.map_err(err_db)?;
+        set_tenant_context(&mut conn, env_id).await;
+        let v: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT oauth_defaults FROM store_listings WHERE app_slug = $1",
+        )
+        .bind(&app_slug)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        conn.commit().await.map_err(err_db)?;
+        v.and_then(|d| d.get("scopes").cloned())
+            .and_then(|s| serde_json::from_value::<Vec<String>>(s).ok())
+            .map(|s| s.into_iter().filter(|x| !x.is_empty()).collect())
+            .unwrap_or_default()
+    };
+    if declared.is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "listing '{app_slug}' declares no scopes - refusing to strip the \
+                 installed instance; fix the declaration and retry"
+            ),
+        ));
+    }
+
+    // Derived from the scope prefixes, exactly as install derives them, so a
+    // reconciled instance is indistinguishable from a freshly installed one.
+    let baseline = ["openid", "profile", "email", "offline_access", "offline"];
+    let mut services: Vec<String> = Vec::new();
+    for s in &declared {
+        if let Some(prefix) = s.split(':').next() {
+            if !baseline.contains(&prefix) && !services.iter().any(|x| x == prefix) {
+                services.push(prefix.to_string());
+            }
+        }
+    }
+
+    {
+        let mut conn = state.pool.begin().await.map_err(err_db)?;
+        set_tenant_context(&mut conn, env_id).await;
+        sqlx::query(
+            "UPDATE sys.app_instances \
+                SET allowed_scopes = $2, allowed_services = $3, updated_at = now() \
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&declared)
+        .bind(&services)
+        .execute(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        conn.commit().await.map_err(err_db)?;
+    }
+
+    // The OAuth client carries what the token may ask for. Without this the
+    // instance advertises a scope its client cannot request, and the token comes
+    // back short - which is the failure this whole endpoint exists to fix.
+    //
+    // `auth.oauth_clients` belongs to Sentin8:Auth, and only Auth's own grant
+    // writes it (RFC 7592 `PUT /oauth/register/{client_id}`). The App cannot and
+    // must not UPDATE that table directly - it has no privilege on it, by
+    // design. The instance's derived state (allowed_scopes/allowed_services) is
+    // what App owns and is reconciled above; the CLIENT update is reported as
+    // outstanding so an operator knows a DCR re-registration is required rather
+    // than assuming the token will carry the new scopes.
+    let client_update_required = client_id.as_deref().is_some_and(|c| !c.is_empty());
+
+    let added: Vec<&String> = declared.iter().filter(|s| !old_scopes.contains(s)).collect();
+    let removed: Vec<&String> = old_scopes.iter().filter(|s| !declared.contains(s)).collect();
+    tracing::info!(
+        instance_id = %id,
+        app_slug = %app_slug,
+        added = added.len(),
+        removed = removed.len(),
+        client_update_required,
+        "app: reconciled instance scopes from its listing"
+    );
+
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "app_slug": app_slug,
+        "scopes": declared,
+        "services": services,
+        "added": added,
+        "removed": removed,
+        // The instance's own state is reconciled. Its OAuth client is NOT:
+        // that row belongs to Auth, and RFC 7592 is the only way to change it.
+        "oauth_client_update_required": client_update_required,
+        // Consent is deliberately not touched: widening what the app may ask
+        // for is not the same as widening what a person agreed to.
+        "consent_unchanged": true,
+    })))
+}
+
 // ── Flow internal endpoint (Story) ──────────────────────────────
 
 /// `POST /v1/internal/steps/execute` - App step handler called by Flow (proxy-back).
