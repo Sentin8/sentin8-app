@@ -2844,12 +2844,29 @@ pub async fn reconcile_instance(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("reprovision role: {e}")))?;
 
-    // The OAuth client carries what the token may ASK FOR. `auth.oauth_clients`
-    // belongs to Auth and only RFC 7592 `PUT /oauth/register/{client_id}` writes
-    // it, which needs the registration access token Auth issues once at DCR and
-    // the App does not retain. Reported rather than silently skipped, so an
-    // operator knows a re-consent or re-registration is still outstanding.
-    let client_update_required = client_id.as_deref().is_some_and(|c| !c.is_empty());
+    // The OAuth client carries what the token may ASK FOR, and without this the
+    // role above is not enough: Auth issues a token scoped to the client, so a
+    // client still holding the old set returns a short token and the page is
+    // refused anyway.
+    //
+    // `auth.oauth_clients` is Auth's row. RFC 7592 would update it, but it
+    // authenticates with the registration access token - issued once at DCR and
+    // deliberately not retained by this service, which stores no client
+    // credentials at all. The credential stays with Auth: this calls Auth's
+    // provisioning verb rather than reaching for the token or the table.
+    let mut client_updated = false;
+    if let Some(cid) = client_id.as_deref().filter(|c| !c.is_empty()) {
+        provisioner
+            .client_scopes(auth_env_id, cid, &declared)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("reprovision client scopes: {e}"),
+                )
+            })?;
+        client_updated = true;
+    }
 
     let added: Vec<&String> = declared.iter().filter(|s| !old_scopes.contains(s)).collect();
     let removed: Vec<&String> = old_scopes.iter().filter(|s| !declared.contains(s)).collect();
@@ -2858,7 +2875,7 @@ pub async fn reconcile_instance(
         app_slug = %app_slug,
         added = added.len(),
         removed = removed.len(),
-        client_update_required,
+        client_updated,
         "app: reconciled instance scopes from its listing"
     );
 
@@ -2873,7 +2890,7 @@ pub async fn reconcile_instance(
         // that row belongs to Auth, and RFC 7592 is the only way to change it.
         "auth_role_reprovisioned": role_name,
         "auth_env_id": auth_env_id,
-        "oauth_client_update_required": client_update_required,
+        "oauth_client_scopes_updated": client_updated,
         // Consent is deliberately not touched: widening what the app may ask
         // for is not the same as widening what a person agreed to.
         "consent_unchanged": true,

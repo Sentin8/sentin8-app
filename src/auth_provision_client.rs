@@ -87,6 +87,35 @@ impl AuthProvisioner {
     }
 
     /// Nest a child role under a parent role.
+    /// Replace a DCR client's scope set (Auth owns the row and the credential).
+    ///
+    /// The App never holds the client's registration access token, so RFC 7592
+    /// is not reachable from here; this is the Auth-owned verb that closes the
+    /// same gap without moving a credential across a service boundary.
+    ///
+    /// @param env_id - The env the client lives in.
+    /// @param client_id - The DCR client id.
+    /// @param scopes - The complete replacement scope set.
+    pub async fn client_scopes(
+        &self,
+        env_id: uuid::Uuid,
+        client_id: &str,
+        scopes: &[String],
+    ) -> anyhow::Result<()> {
+        self.post(
+            "/v1/admin/provision/client_scopes",
+            env_id,
+            serde_json::json!({ "env_id": env_id, "client_id": client_id, "scopes": scopes }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// `POST /v1/admin/provision/role_nesting` - nest a role under a parent.
+    ///
+    /// @param env_id - The target env.
+    /// @param parent_name - The parent role.
+    /// @param child_name - The role to nest.
     pub async fn role_nesting(
         &self,
         env_id: uuid::Uuid,
