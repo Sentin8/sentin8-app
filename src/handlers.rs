@@ -2605,6 +2605,78 @@ pub async fn get_instance_oauth_client(
     })))
 }
 
+/// Resolve the env whose AUTH an app instance signs its users in against.
+///
+/// A staff-mode app is installed in one env (prod, where its records live) but
+/// its people authenticate at `auth.staff.{org}` - a DIFFERENT env. The
+/// `sentin8:app:{instance_id}:role` that Auth's userinfo reads therefore lives
+/// in the auth env, not the install env, so anything re-provisioning that role
+/// must resolve this first or it updates a row nobody signs in with.
+///
+/// Mirrors the install path exactly: match `auth_domain` against each env's
+/// derived auth domain within the org, falling back to the install env when the
+/// instance declares no auth domain (env-scoped instances use the platform
+/// Auth).
+///
+/// @param state - App state, for the sys lookup.
+/// @param org_id - The instance's org.
+/// @param install_env_id - The env the instance is installed in.
+/// @param auth_domain - The instance's `auth_domain`, hostname or scheme+host.
+/// @returns The env whose Auth the app authenticates against.
+async fn resolve_auth_env(
+    state: &AppState,
+    org_id: Uuid,
+    install_env_id: Uuid,
+    auth_domain: &str,
+) -> Result<Uuid, (StatusCode, String)> {
+    if auth_domain.is_empty() {
+        return Ok(install_env_id);
+    }
+    let hostname = auth_domain
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let cfg = sentin8::config::Sentin8Config::from_env();
+    // Same-connection context, and the context env must be the env whose ORG we
+    // scan: the context functions resolve the org from the environment row, so
+    // passing an org id as the env context matches nothing and silently hides
+    // every sibling env (the install path learned this the hard way).
+    let envs: Vec<(Uuid, String, String)> = {
+        let mut conn = state.pool.begin().await.map_err(err_db)?;
+        set_tenant_context(&mut conn, install_env_id).await;
+        let rows = sqlx::query(
+            r#"SELECT e.id, e.slug, o.domain
+                 FROM sys.environments e
+                 JOIN sys.organizations o ON o.id = e.org_id
+                WHERE o.id = $1"#,
+        )
+        .bind(org_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(err_db)?;
+        conn.commit().await.map_err(err_db)?;
+        rows.iter()
+            .filter_map(|r| {
+                Some((
+                    r.try_get::<Uuid, _>("id").ok()?,
+                    r.try_get::<String, _>("slug").ok()?,
+                    r.try_get::<String, _>("domain").ok()?,
+                ))
+            })
+            .collect()
+    };
+    Ok(envs
+        .iter()
+        .find(|(_, slug, domain)| {
+            let env_domain = cfg.env_domain(slug, domain);
+            let derived = cfg.env_auth_domain(&env_domain);
+            format!("https://{derived}") == hostname || derived == hostname
+        })
+        .map(|(id, _, _)| *id)
+        .unwrap_or(install_env_id))
+}
+
 /// `POST /v1/app/admin/instances/{id}/reconcile` - re-apply the listing.
 ///
 /// An instance SNAPSHOTS its listing's `oauth_defaults.scopes` at install, and
@@ -2650,16 +2722,19 @@ pub async fn reconcile_instance(
 
     // The instance and its listing, read together so the app_slug and the
     // declaration cannot disagree between two round trips.
-    let (env_id, app_slug, client_id, old_scopes): (
+    let (env_id, org_id, app_slug, client_id, old_scopes, auth_domain): (
+        Uuid,
         Uuid,
         String,
         Option<String>,
         Vec<String>,
+        String,
     ) = {
         let mut conn = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context_ext(&mut conn, &a).await;
         let row = sqlx::query(
-            "SELECT env_id, app_slug, oauth_client_id, allowed_scopes \
+            "SELECT env_id, org_id, app_slug, oauth_client_id, allowed_scopes, \
+                    coalesce(auth_domain, '') AS auth_domain \
                FROM sys.app_instances WHERE id = $1",
         )
         .bind(id)
@@ -2675,10 +2750,12 @@ pub async fn reconcile_instance(
         };
         (
             row.try_get("env_id").map_err(err_db)?,
+            row.try_get("org_id").map_err(err_db)?,
             row.try_get("app_slug").map_err(err_db)?,
             row.try_get("oauth_client_id").ok(),
             row.try_get::<Vec<String>, _>("allowed_scopes")
                 .unwrap_or_default(),
+            row.try_get::<String, _>("auth_domain").unwrap_or_default(),
         )
     };
 
@@ -2741,17 +2818,37 @@ pub async fn reconcile_instance(
         conn.commit().await.map_err(err_db)?;
     }
 
-    // The OAuth client carries what the token may ask for. Without this the
-    // instance advertises a scope its client cannot request, and the token comes
-    // back short - which is the failure this whole endpoint exists to fix.
+    // The instance's Auth role is what a signed-in user's scopes are read FROM:
+    // Auth's userinfo resolves `sentin8:app:{instance_id}:role` and returns its
+    // permissions. Re-applying it is the step that actually makes a new scope
+    // usable, and it is idempotent by construction - the endpoint upserts
+    // `permissions = EXCLUDED.permissions`, so this REPLACES the set rather than
+    // appending to it and running it twice is harmless.
     //
-    // `auth.oauth_clients` belongs to Sentin8:Auth, and only Auth's own grant
-    // writes it (RFC 7592 `PUT /oauth/register/{client_id}`). The App cannot and
-    // must not UPDATE that table directly - it has no privilege on it, by
-    // design. The instance's derived state (allowed_scopes/allowed_services) is
-    // what App owns and is reconciled above; the CLIENT update is reported as
-    // outstanding so an operator knows a DCR re-registration is required rather
-    // than assuming the token will carry the new scopes.
+    // This goes through Auth's public provisioning API, never a direct table
+    // write: `auth.roles` is not the App's to touch.
+    //
+    // The role lives in the env whose AUTH the app signs users in against, not
+    // necessarily the env the records live in: a staff-mode app is installed in
+    // prod but its people authenticate at `auth.staff.{org}`, so the role that
+    // userinfo reads is the STAFF env's. Provisioning into the install env would
+    // update a role nobody signs in with - which is exactly the bug this
+    // reconcile first reproduced.
+    let auth_env_id = resolve_auth_env(&state, org_id, env_id, &auth_domain).await?;
+    let role_name = format!("sentin8:app:{id}:role");
+    let provisioner = crate::auth_provision_client::AuthProvisioner::connect()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("auth provisioner: {e}")))?;
+    provisioner
+        .role(auth_env_id, &role_name, &declared)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("reprovision role: {e}")))?;
+
+    // The OAuth client carries what the token may ASK FOR. `auth.oauth_clients`
+    // belongs to Auth and only RFC 7592 `PUT /oauth/register/{client_id}` writes
+    // it, which needs the registration access token Auth issues once at DCR and
+    // the App does not retain. Reported rather than silently skipped, so an
+    // operator knows a re-consent or re-registration is still outstanding.
     let client_update_required = client_id.as_deref().is_some_and(|c| !c.is_empty());
 
     let added: Vec<&String> = declared.iter().filter(|s| !old_scopes.contains(s)).collect();
@@ -2774,6 +2871,8 @@ pub async fn reconcile_instance(
         "removed": removed,
         // The instance's own state is reconciled. Its OAuth client is NOT:
         // that row belongs to Auth, and RFC 7592 is the only way to change it.
+        "auth_role_reprovisioned": role_name,
+        "auth_env_id": auth_env_id,
         "oauth_client_update_required": client_update_required,
         // Consent is deliberately not touched: widening what the app may ask
         // for is not the same as widening what a person agreed to.
