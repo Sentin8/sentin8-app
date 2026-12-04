@@ -46,6 +46,7 @@ use crate::steps;
         handlers::update_instance_feature_flags,
         handlers::update_instance_status,
         handlers::get_instance_oauth_client,
+        handlers::reconcile_instance,
         handlers::execute_internal_step,
         handlers::customer_mode_instances,
         handlers::runtime_context,

@@ -1239,6 +1239,12 @@ pub async fn setup_instance(
             tx.commit().await.map_err(err_db)?;
         }
         tracing::info!(instance_id = %instance_id, ?scopes, ?services, "app: set instance allowed_scopes from listing");
+        // Composition fragments (the zero-coupling registration): the
+        // enrolled verticals' app-presence entries merge into the whitelist
+        // regardless of whether the listing declared scopes - a fragment
+        // must reach instances of minimal listings too. Non-fatal: install
+        // succeeds without the merge (the next install retry re-merges).
+        merge_composition_fragments(&state.pool, env_id, instance_id, &app_slug).await;
         // Story - stat integration. When the listing declares
         // `oauth_defaults.integrations.stat = true`, create the instance's Stat
         // property and store the property id on the instance row. Non-fatal:
@@ -3263,6 +3269,75 @@ fn resolve_role_scopes<'a>(roles: &'a [ListingRole], root: &str) -> Vec<String> 
 
 fn err_db(e: sqlx::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// Merge composition fragments into an app instance's whitelist (the
+/// zero-coupling registration).
+///
+/// Every enrolled vertical may declare app-presence fragments
+/// (`sys.vertical_compositions`, published at `vertical enroll` from the
+/// vertical's own `composition/` directory). At provisioning the
+/// instance's `allowed_scopes` / `allowed_services` gain the entries the
+/// fragments for THIS app_slug contribute - concatenated onto whatever
+/// the listing declared, never overwriting it. The HOST app carries
+/// nothing: it discovers a fragment's provider from its session's
+/// granted scopes at runtime.
+///
+/// A fragment entry already present is harmlessly duplicated at the SQL
+/// level (array concatenation); the BFF's `is_service_allowed` /
+/// scope checks test membership, so duplicates are semantically
+/// inert. Failure is non-fatal: the install succeeds and the next
+/// install retry re-merges, so a missed fragment self-heals.
+async fn merge_composition_fragments(
+    pool: &sqlx::PgPool,
+    env_id: uuid::Uuid,
+    instance_id: uuid::Uuid,
+    app_slug: &str,
+) {
+    let merge = async {
+        let mut tx = pool.begin().await.map_err(err_db)?;
+        crate::handlers::set_tenant_context(&mut tx, env_id).await;
+        sqlx::query(
+            r#"UPDATE sys.app_instances i
+                  SET allowed_scopes    = i.allowed_scopes || agg.scopes,
+                      allowed_services  = i.allowed_services || agg.services,
+                      updated_at        = now()
+                 FROM (
+                   SELECT COALESCE(array_agg(DISTINCT s), ARRAY[]::text[]) AS scopes,
+                          COALESCE(array_agg(DISTINCT v), ARRAY[]::text[]) AS services
+                     FROM sys.vertical_compositions c
+                     CROSS JOIN LATERAL unnest(c.allowed_scopes) AS s
+                     CROSS JOIN LATERAL unnest(c.allowed_services) AS v
+                    WHERE c.app_slug = $2
+                 ) agg
+                WHERE i.id = $1
+                  AND (agg.scopes <> ARRAY[]::text[]
+                       OR agg.services <> ARRAY[]::text[])"#,
+        )
+        .bind(instance_id)
+        .bind(app_slug)
+        .execute(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        tx.commit().await.map_err(err_db)?;
+        Ok::<(), (axum::http::StatusCode, String)>(())
+    }
+    .await;
+    match merge {
+        Ok(()) => tracing::info!(
+            instance_id = %instance_id,
+            app_slug = %app_slug,
+            "app: composition fragments merged into the instance whitelist"
+        ),
+        Err((status, e)) => tracing::warn!(
+            instance_id = %instance_id,
+            app_slug = %app_slug,
+            status = %status,
+            error = %e,
+            "app: composition fragment merge failed (install continues; \
+             the next install retry re-merges)"
+        ),
+    }
 }
 
 /// Story - Resolve the env-scoped Auth URL for DCR registration.

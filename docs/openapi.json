@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.1.0"
+    "version": "1.0.0"
   },
   "paths": {
     "/v1/admin/attributes": {
@@ -974,6 +974,39 @@
         ]
       }
     },
+    "/v1/app/admin/instances/{id}/reconcile": {
+      "post": {
+        "tags": [
+          "handlers"
+        ],
+        "summary": "`POST /v1/app/admin/instances/{id}/reconcile` - re-apply the listing.",
+        "description": "An instance SNAPSHOTS its listing's `oauth_defaults.scopes` at install, and\nnothing re-reads that declaration afterwards. So when a service gains an\nadmin scope, or an app declares one it did not declare before, every\nALREADY-INSTALLED instance keeps the old set: the scope exists, the policy\npermits it, the declaration says it, and the running app is still refused.\nThe only way out was uninstalling and reinstalling - which destroys the\ninstance's hostname, env-var bindings and OAuth client, for a scope change.\n\nThis reconciles in place: it re-reads the listing and updates what is\nDERIVED from it - the instance's `allowed_scopes`/`allowed_services`, and\nthe OAuth client's `scopes` - leaving the instance's identity alone. Consent\nalready granted by a user is untouched: widening what an app MAY ask for and\nwidening what a person HAS agreed to are different decisions, and only a\nfresh consent should change the second.\n\nAnswers with what changed, because an operator reconciling a fleet needs to\nknow whether the call did anything rather than assume it did.",
+        "operationId": "reconcile_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "App instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reconciled scope set"
+          },
+          "403": {
+            "description": "Insufficient policy"
+          },
+          "404": {
+            "description": "No such instance"
+          }
+        }
+      }
+    },
     "/v1/app/admin/instances/{id}/status": {
       "put": {
         "tags": [
@@ -1745,12 +1778,26 @@
             ],
             "description": "Merged icon URL."
           },
+          "logo_icon_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Merged light-theme icon URL."
+          },
           "logo_url": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Merged org+env logo URL."
+            "description": "Merged org+env+app logo URL."
+          },
+          "logo_url_light": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Merged light-theme logo URL."
           },
           "oauth_client_id": {
             "type": "string",
@@ -3054,7 +3101,7 @@
         "properties": {
           "allow_signup": {
             "type": "boolean",
-            "description": "When true, public sign-up is visible. When false, only SSO\nis available. Defaults to true."
+            "description": "When true, public sign-up is visible. When false, only sign-in is\navailable.\n\nDefaults to FALSE, and that default is a security decision. Every app\nthe platform installs is an employee surface - a service desk, a\ngovernance console, a banking back office - reached only by people the\norganisation has already registered and granted the instance's role.\nDefaulting this to true advertised a public registration door on all\n333 existing instances: a self-service path the instance gate then\nrefuses, which is both a misleading advert and an unnecessary attack\nsurface. A customer-facing app asks for it explicitly."
           },
           "auth_url": {
             "type": [
