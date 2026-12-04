@@ -1177,10 +1177,8 @@ pub async fn setup_instance(
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(sentin8::config::service_valkey_url);
-        if let Err(e) = sentin8::auth::workload_registry::publish_exposure(
-            &valkey_url, &owner, &hosts,
-        )
-        .await
+        if let Err(e) =
+            sentin8::auth::workload_registry::publish_exposure(&valkey_url, &owner, &hosts).await
         {
             tracing::warn!(
                 error = %e,
@@ -1239,12 +1237,12 @@ pub async fn setup_instance(
             tx.commit().await.map_err(err_db)?;
         }
         tracing::info!(instance_id = %instance_id, ?scopes, ?services, "app: set instance allowed_scopes from listing");
-        // Composition fragments (the zero-coupling registration): the
-        // enrolled verticals' app-presence entries merge into the whitelist
-        // regardless of whether the listing declared scopes - a fragment
-        // must reach instances of minimal listings too. Non-fatal: install
-        // succeeds without the merge (the next install retry re-merges).
-        merge_composition_fragments(&state.pool, env_id, instance_id, &app_slug).await;
+        // Composition fragments (the zero-coupling registration) merge AFTER
+        // the auth provisioning below, not here: the install provisions the
+        // role and the OAuth client with the LISTING's scopes, and a merge
+        // run before it would be overwritten by that listing-only write
+        // (the exact defect that left 151 instances advertising fragment
+        // scopes no token could carry).
         // Story - stat integration. When the listing declares
         // `oauth_defaults.integrations.stat = true`, create the instance's Stat
         // property and store the property id on the instance row. Non-fatal:
@@ -1611,6 +1609,18 @@ pub async fn setup_instance(
             "app: provisioned instance group + role in Auth (via auth API)"
         );
     }
+
+    // Composition fragments (the zero-coupling registration): the enrolled
+    // verticals' app-presence entries merge into the whitelist regardless
+    // of whether the listing declared scopes - a fragment must reach
+    // instances of minimal listings too. This runs AFTER the auth
+    // provisioning above: the merge provisions the role and the OAuth
+    // client with the MERGED set, so an earlier run would be overwritten by
+    // the listing-only provisioning (the defect that left instances
+    // advertising fragment scopes no token could carry). Non-fatal: the
+    // install succeeds without the merge, and the next install retry or a
+    // reconcile re-merges.
+    merge_composition_fragments(&state, env_id, instance_id, &app_slug).await;
 
     // Set status to active - and COMMIT it (same dropped-tx pitfall as the
     // INSERT above: a block-scoped tx that is never committed rolls back,
@@ -2749,10 +2759,7 @@ pub async fn reconcile_instance(
         .map_err(err_db)?;
         conn.commit().await.map_err(err_db)?;
         let Some(row) = row else {
-            return Err((
-                StatusCode::NOT_FOUND,
-                format!("no app instance {id}"),
-            ));
+            return Err((StatusCode::NOT_FOUND, format!("no app instance {id}")));
         };
         (
             row.try_get("env_id").map_err(err_db)?,
@@ -2772,18 +2779,44 @@ pub async fn reconcile_instance(
     let declared: Vec<String> = {
         let mut conn = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context(&mut conn, env_id).await;
-        let v: Option<serde_json::Value> = sqlx::query_scalar(
-            "SELECT oauth_defaults FROM store_listings WHERE app_slug = $1",
-        )
-        .bind(&app_slug)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(err_db)?;
+        let v: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT oauth_defaults FROM store_listings WHERE app_slug = $1")
+                .bind(&app_slug)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(err_db)?;
         conn.commit().await.map_err(err_db)?;
-        v.and_then(|d| d.get("scopes").cloned())
+        let listing_scopes: Vec<String> = v
+            .and_then(|d| d.get("scopes").cloned())
             .and_then(|s| serde_json::from_value::<Vec<String>>(s).ok())
             .map(|s| s.into_iter().filter(|x| !x.is_empty()).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // UNION the composition fragments: the reconcile REPLACES the
+        // instance's scope set (role and client provisioning replace too),
+        // so a reconcile that derived from the listing alone would strip a
+        // fragment grant the listing never declared - undoing the very
+        // composition the platform exists to support. The union keeps a
+        // reconciled instance indistinguishable from a freshly installed
+        // one, which is the reconcile's own contract.
+        let fragment_scopes: Vec<String> = {
+            let mut conn = state.pool.begin().await.map_err(err_db)?;
+            set_tenant_context(&mut conn, env_id).await;
+            let rows: Vec<String> = sqlx::query_scalar(
+                r#"SELECT s FROM sys.vertical_compositions c
+                     CROSS JOIN LATERAL unnest(c.allowed_scopes) AS s
+                    WHERE c.app_slug = $1"#,
+            )
+            .bind(&app_slug)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err_db)?;
+            conn.commit().await.map_err(err_db)?;
+            rows
+        };
+        let mut merged: Vec<String> = listing_scopes.into_iter().chain(fragment_scopes).collect();
+        merged.sort();
+        merged.dedup();
+        merged
     };
     if declared.is_empty() {
         return Err((
@@ -2844,11 +2877,21 @@ pub async fn reconcile_instance(
     let role_name = format!("sentin8:app:{id}:role");
     let provisioner = crate::auth_provision_client::AuthProvisioner::connect()
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("auth provisioner: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("auth provisioner: {e}"),
+            )
+        })?;
     provisioner
         .role(auth_env_id, &role_name, &declared)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("reprovision role: {e}")))?;
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("reprovision role: {e}"),
+            )
+        })?;
 
     // The OAuth client carries what the token may ASK FOR, and without this the
     // role above is not enough: Auth issues a token scoped to the client, so a
@@ -2874,8 +2917,14 @@ pub async fn reconcile_instance(
         client_updated = true;
     }
 
-    let added: Vec<&String> = declared.iter().filter(|s| !old_scopes.contains(s)).collect();
-    let removed: Vec<&String> = old_scopes.iter().filter(|s| !declared.contains(s)).collect();
+    let added: Vec<&String> = declared
+        .iter()
+        .filter(|s| !old_scopes.contains(s))
+        .collect();
+    let removed: Vec<&String> = old_scopes
+        .iter()
+        .filter(|s| !declared.contains(s))
+        .collect();
     tracing::info!(
         instance_id = %id,
         app_slug = %app_slug,
@@ -3272,7 +3321,7 @@ fn err_db(e: sqlx::Error) -> (StatusCode, String) {
 }
 
 /// Merge composition fragments into an app instance's whitelist (the
-/// zero-coupling registration).
+/// zero-coupling registration) and PROVISION the grant.
 ///
 /// Every enrolled vertical may declare app-presence fragments
 /// (`sys.vertical_compositions`, published at `vertical enroll` from the
@@ -3283,19 +3332,26 @@ fn err_db(e: sqlx::Error) -> (StatusCode, String) {
 /// nothing: it discovers a fragment's provider from its session's
 /// granted scopes at runtime.
 ///
+/// The whitelist update alone is DECORATIVE: a token's scopes come from
+/// the instance's Auth role (userinfo resolves `sentin8:app:{id}:role`)
+/// and its OAuth client (Auth scopes the token to the client). So the
+/// merge also provisions both with the merged set - the same chain
+/// `reconcile_instance` runs. Without it a fragment grant shows on the
+/// instance row while no session can ever carry it.
+///
 /// A fragment entry already present is harmlessly duplicated at the SQL
 /// level (array concatenation); the BFF's `is_service_allowed` /
 /// scope checks test membership, so duplicates are semantically
 /// inert. Failure is non-fatal: the install succeeds and the next
 /// install retry re-merges, so a missed fragment self-heals.
 async fn merge_composition_fragments(
-    pool: &sqlx::PgPool,
+    state: &AppState,
     env_id: uuid::Uuid,
     instance_id: uuid::Uuid,
     app_slug: &str,
 ) {
     let merge = async {
-        let mut tx = pool.begin().await.map_err(err_db)?;
+        let mut tx = state.pool.begin().await.map_err(err_db)?;
         crate::handlers::set_tenant_context(&mut tx, env_id).await;
         sqlx::query(
             r#"UPDATE sys.app_instances i
@@ -3319,16 +3375,92 @@ async fn merge_composition_fragments(
         .execute(&mut *tx)
         .await
         .map_err(err_db)?;
+        // The MERGED set, read back: a fragment grant that stops at
+        // `allowed_scopes` is decorative. A token's scopes come from the
+        // instance's Auth role (userinfo resolves it) and from its OAuth
+        // client (Auth scopes the token to the client), so the merge must
+        // provision BOTH or the granted scope can never reach a session.
+        let row = sqlx::query(
+            r#"SELECT org_id, oauth_client_id, coalesce(auth_domain, '') AS auth_domain,
+                      allowed_scopes
+                 FROM sys.app_instances WHERE id = $1"#,
+        )
+        .bind(instance_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(err_db)?;
+        let merged = (
+            row.try_get::<Uuid, _>("org_id").map_err(err_db)?,
+            row.try_get::<Option<String>, _>("oauth_client_id")
+                .map_err(err_db)?,
+            row.try_get::<String, _>("auth_domain").map_err(err_db)?,
+            row.try_get::<Vec<String>, _>("allowed_scopes")
+                .map_err(err_db)?,
+        );
         tx.commit().await.map_err(err_db)?;
-        Ok::<(), (axum::http::StatusCode, String)>(())
+        Ok::<(Uuid, Option<String>, String, Vec<String>), (axum::http::StatusCode, String)>(merged)
     }
     .await;
     match merge {
-        Ok(()) => tracing::info!(
-            instance_id = %instance_id,
-            app_slug = %app_slug,
-            "app: composition fragments merged into the instance whitelist"
-        ),
+        Ok((org_id, client_id, auth_domain, merged_scopes)) => {
+            // Same provisioning chain `reconcile_instance` runs, with the
+            // auth env resolved from the instance's own auth_domain (a
+            // staff-mode app authenticates against the STAFF env's auth,
+            // not the install env's - provisioning into the wrong env
+            // updates a role nobody signs in with).
+            let provisioned = async {
+                let auth_env_id = resolve_auth_env(state, org_id, env_id, &auth_domain).await?;
+                let role_name = format!("sentin8:app:{instance_id}:role");
+                let provisioner = crate::auth_provision_client::AuthProvisioner::connect()
+                    .await
+                    .map_err(|e| {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("auth provisioner: {e}"),
+                        )
+                    })?;
+                provisioner
+                    .role(auth_env_id, &role_name, &merged_scopes)
+                    .await
+                    .map_err(|e| {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("fragment merge provision role: {e}"),
+                        )
+                    })?;
+                if let Some(cid) = client_id.as_deref().filter(|c| !c.is_empty()) {
+                    provisioner
+                        .client_scopes(auth_env_id, cid, &merged_scopes)
+                        .await
+                        .map_err(|e| {
+                            (
+                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                format!("fragment merge provision client: {e}"),
+                            )
+                        })?;
+                }
+                Ok::<(), (axum::http::StatusCode, String)>(())
+            }
+            .await;
+            match provisioned {
+                Ok(()) => tracing::info!(
+                    instance_id = %instance_id,
+                    app_slug = %app_slug,
+                    scopes = merged_scopes.len(),
+                    "app: composition fragments merged AND provisioned \
+                     (role + oauth client)"
+                ),
+                Err((status, e)) => tracing::warn!(
+                    instance_id = %instance_id,
+                    app_slug = %app_slug,
+                    status = %status,
+                    error = %e,
+                    "app: fragment merge provisioned NOTHING - the whitelist \
+                     updated but no token can carry the scopes; the next \
+                     install retry re-provisions"
+                ),
+            }
+        }
         Err((status, e)) => tracing::warn!(
             instance_id = %instance_id,
             app_slug = %app_slug,

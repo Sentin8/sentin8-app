@@ -162,7 +162,7 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
 /// With no `--section` argument, outputs the full registration object.
 /// With `--section=<name>`, outputs only that section as a standalone JSON value.
 pub fn print(section: Option<String>) -> anyhow::Result<()> {
-        // The utoipa dump lives OUTSIDE this file (OPENAPI_DUMP static in
+    // The utoipa dump lives OUTSIDE this file (OPENAPI_DUMP static in
     // main.rs/lib.rs): test harnesses embedding this file via #[path] carry
     // neither the static nor the openapi module and never print a spec.
     #[cfg(not(test))]
