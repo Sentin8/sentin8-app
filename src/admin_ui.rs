@@ -563,7 +563,11 @@ pub async fn uninstall_instance(
             .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         org.unwrap_or(sentin8::config::SYSTEM_ORG_ID)
     };
-    let instance_id = body.instance_id.to_string();
+    // `sys.app_instances.id` is a uuid: bind the identifier in its own type. A
+    // text binding makes the database refuse the comparison outright
+    // (`operator does not exist: uuid = text`), so no instance could ever be
+    // uninstalled.
+    let instance_id = body.instance_id;
 
     let deleted = {
         let mut tx = state
@@ -575,7 +579,7 @@ pub async fn uninstall_instance(
         let res = sqlx::query(
             "DELETE FROM sys.app_instances WHERE id = $1 AND org_id = $2 AND env_id = $3 RETURNING app_slug",
         )
-        .bind(&instance_id)
+        .bind(instance_id)
         .bind(org_id)
         .bind(env_id)
         .fetch_optional(&mut *tx)
@@ -602,7 +606,7 @@ pub async fn uninstall_instance(
         &state.pool,
         env_id,
         "sentin8:app:instance:uninstalled",
-        serde_json::json!({ "id": instance_id.clone() }),
+        serde_json::json!({ "id": instance_id.to_string() }),
     )
     .await;
     crate::handlers::write_admin_audit(
@@ -610,7 +614,7 @@ pub async fn uninstall_instance(
         env_id,
         "instance.uninstall",
         "sys_app_instance",
-        instance_id.as_str(),
+        &instance_id.to_string(),
     )
     .await;
 
