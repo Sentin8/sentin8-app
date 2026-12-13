@@ -71,10 +71,25 @@ pub async fn build_state(
             None
         }
     };
-    let listener = crate::stat_event_listener::StatEventListener::new(bus_client, stat_ingest);
+    let listener =
+        crate::stat_event_listener::StatEventListener::new(bus_client.clone(), stat_ingest);
     tokio::spawn(async move {
         listener.run().await;
     });
+
+    // Re-address app instances when their org's domain changes. The
+    // resolver already serves an instance on the address its current domain
+    // implies; this keeps the STORED address and the certificate
+    // registration correct, inside the org's own tenant context.
+    {
+        let repair = crate::org_domain_repair::OrgDomainRepairListener::new(
+            bus_client.clone(),
+            core.pool.clone(),
+        );
+        tokio::spawn(async move {
+            repair.run().await;
+        });
+    }
 
     // Story - daily telemetry via Stat. Fired at startup, then on a
     // 24h loop. Failures are logged and never abort the service.

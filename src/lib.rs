@@ -24,6 +24,8 @@ pub mod domains;
 pub mod handlers;
 /// OpenAPI spec assembly.
 pub mod openapi;
+/// Re-addresses app instances when their org's domain changes.
+pub mod org_domain_repair;
 
 // The utoipa dump for registration::print - mirrored from main.rs; the
 // lib crate compiles registration::print too (test harnesses embedding

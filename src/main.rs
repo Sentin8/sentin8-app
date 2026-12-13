@@ -23,6 +23,8 @@ mod dcr;
 mod domains;
 mod handlers;
 mod openapi;
+#[allow(dead_code)]
+mod org_domain_repair;
 
 // The utoipa dump as a fn pointer for registration.rs (which cannot
 // name crate::openapi - embedded test harnesses have no openapi module;
