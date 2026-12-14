@@ -2776,7 +2776,7 @@ pub async fn reconcile_instance(
     // `oauth_defaults.scopes` is empty, is refused rather than applied: an empty
     // set would strip an installed app of every scope it needs, which is a
     // worse outcome than leaving it as it is.
-    let declared: Vec<String> = {
+    let (declared, fragment_services): (Vec<String>, Vec<String>) = {
         let mut conn = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context(&mut conn, env_id).await;
         let v: Option<serde_json::Value> =
@@ -2798,7 +2798,7 @@ pub async fn reconcile_instance(
         // composition the platform exists to support. The union keeps a
         // reconciled instance indistinguishable from a freshly installed
         // one, which is the reconcile's own contract.
-        let fragment_scopes: Vec<String> = {
+        let (fragment_scopes, fragment_services): (Vec<String>, Vec<String>) = {
             let mut conn = state.pool.begin().await.map_err(err_db)?;
             set_tenant_context(&mut conn, env_id).await;
             let rows: Vec<String> = sqlx::query_scalar(
@@ -2810,13 +2810,22 @@ pub async fn reconcile_instance(
             .fetch_all(&mut *conn)
             .await
             .map_err(err_db)?;
+            let services: Vec<String> = sqlx::query_scalar(
+                r#"SELECT s FROM sys.vertical_compositions c
+                     CROSS JOIN LATERAL unnest(c.allowed_services) AS s
+                    WHERE c.app_slug = $1"#,
+            )
+            .bind(&app_slug)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(err_db)?;
             conn.commit().await.map_err(err_db)?;
-            rows
+            (rows, services)
         };
         let mut merged: Vec<String> = listing_scopes.into_iter().chain(fragment_scopes).collect();
         merged.sort();
         merged.dedup();
-        merged
+        (merged, fragment_services)
     };
     if declared.is_empty() {
         return Err((
@@ -2830,6 +2839,10 @@ pub async fn reconcile_instance(
 
     // Derived from the scope prefixes, exactly as install derives them, so a
     // reconciled instance is indistinguishable from a freshly installed one.
+    // The fragments' declared service names are UNIONED in: a fragment grants
+    // `bank8-lending` as a proxy target without any scope whose prefix is that
+    // host, so prefix derivation alone would leave the BFF refusing the very
+    // calls the scopes authorize.
     let baseline = ["openid", "profile", "email", "offline_access", "offline"];
     let mut services: Vec<String> = Vec::new();
     for s in &declared {
@@ -2837,6 +2850,11 @@ pub async fn reconcile_instance(
             if !baseline.contains(&prefix) && !services.iter().any(|x| x == prefix) {
                 services.push(prefix.to_string());
             }
+        }
+    }
+    for s in &fragment_services {
+        if !s.is_empty() && !services.iter().any(|x| x == s) {
+            services.push(s.clone());
         }
     }
 
