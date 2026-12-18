@@ -2840,7 +2840,7 @@ pub async fn reconcile_instance(
     // Derived from the scope prefixes, exactly as install derives them, so a
     // reconciled instance is indistinguishable from a freshly installed one.
     // The fragments' declared service names are UNIONED in: a fragment grants
-    // `bank8-lending` as a proxy target without any scope whose prefix is that
+    // `example-lending` as a proxy target without any scope whose prefix is that
     // host, so prefix derivation alone would leave the BFF refusing the very
     // calls the scopes authorize.
     let baseline = ["openid", "profile", "email", "offline_access", "offline"];

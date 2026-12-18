@@ -116,17 +116,17 @@ CREATE TABLE IF NOT EXISTS app.audit_events (
 --   {
 --     "name": "ebank-customer",
 --     "description": "Standard banking customer",
---     "scopes": ["bank8:ledger:accounts:read", "bank8:ledger:accounts:write", ...]
+--     "scopes": ["example:ledger:accounts:read", "example:ledger:accounts:write", ...]
 --   },
 --   {
 --     "name": "ebank-teller",
 --     "description": "Branch staff",
---     "scopes": ["bank8:ledger:accounts:read", "bank8:ledger:accounts:write", ...]
+--     "scopes": ["example:ledger:accounts:read", "example:ledger:accounts:write", ...]
 --   },
 --   {
 --     "name": "ebank-admin",
 --     "description": "Bank administrator",
---     "scopes": ["bank8:ledger:products:read", "bank8:ledger:products:write", ...]
+--     "scopes": ["example:ledger:products:read", "example:ledger:products:write", ...]
 --   }
 -- ]
 --
