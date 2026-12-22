@@ -181,6 +181,7 @@ erDiagram
         string group_gate "strict|self_service"
         text[] allowed_scopes
         text[] allowed_services
+        string native_app_scheme "deep-link scheme, from the listing"
         string env_vars_ref "secret reference"
         jsonb feature_flags
         string oauth_client_id
@@ -194,6 +195,15 @@ erDiagram
     }
 ```
 
+- **The native scheme is the app's, per instance.** `app.store_listings.
+  native_app_scheme` carries the app's Android/iOS application id (the
+  deep-link scheme its manifest registers), declared by the app on its
+  store listing. `setup_instance` snapshots it onto the instance
+  (`sys.app_instances.native_app_scheme`), `reconcile_instance` re-copies it
+  from the listing, and `GET /v1/app/runtime/context` publishes it. The BFF
+  reads the INSTANCE's scheme when it builds a native handoff redirect - one
+  BFF process fronts instances whose apps have different schemes, so a
+  process-wide value cannot express it.
 - **Visibility-scoped RLS on `store_listings`** (visibility tiers):
   `public` → everyone; `env` → `env_id = current`; `usr` → owner subject
   or env-admin; all gated on `sentin8_context_initialized()`. Writes:

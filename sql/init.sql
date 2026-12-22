@@ -39,9 +39,19 @@ CREATE TABLE IF NOT EXISTS app.store_listings (
     -- Roles and default signup role for DCR (OAuth client registration).
     roles           JSONB NOT NULL DEFAULT '[]',
     default_signup_role TEXT NOT NULL DEFAULT '',
+    -- The app's native deep-link scheme (its Android/iOS application id),
+    -- declared by the app and copied to each installed instance so the BFF
+    -- can build the correct `{scheme}:/oauth2redirect` handoff per instance.
+    -- Empty when this app ships no native client.
+    native_app_scheme TEXT NOT NULL DEFAULT '',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- native_app_scheme on an already-created table (greenfield: init.sql is
+-- edited in place and re-applied; the tracker re-runs an edited body).
+ALTER TABLE app.store_listings
+    ADD COLUMN IF NOT EXISTS native_app_scheme TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_app_store_listings_visibility ON app.store_listings (visibility);
 CREATE INDEX IF NOT EXISTS idx_app_store_listings_usr ON app.store_listings (usr_id) WHERE usr_id <> '';

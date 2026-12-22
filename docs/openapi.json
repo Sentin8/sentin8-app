@@ -1679,6 +1679,7 @@
           "hostname",
           "sentin8_auth_domain",
           "auth_domain",
+          "native_app_scheme",
           "allow_signup",
           "sentin8_bff_domain",
           "custom_domain",
@@ -1798,6 +1799,10 @@
               "null"
             ],
             "description": "Merged light-theme logo URL."
+          },
+          "native_app_scheme": {
+            "type": "string",
+            "description": "The instance's native deep-link scheme (`{scheme}:/oauth2redirect`),\nfrom the app's listing; empty when the app ships no native client."
           },
           "oauth_client_id": {
             "type": "string",
@@ -1957,6 +1962,13 @@
           },
           "media": {
             "description": "Media entries (APP-3): typed by-reference descriptors -\n`{role, resolution, storage_key}`; bytes live in Sentin8:Storage."
+          },
+          "native_app_scheme": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app's native deep-link scheme (its Android/iOS application id).\nOptional; empty means the app ships no native client."
           },
           "oauth_defaults": {
             "description": "OAuth defaults advertised at install."
@@ -3290,6 +3302,10 @@
           "media": {
             "description": "Media entries (APP-3): typed by-reference descriptors\n`{role, resolution, storage_key}`; bytes live in Sentin8:Storage."
           },
+          "native_app_scheme": {
+            "type": "string",
+            "description": "The app's native deep-link scheme (its Android/iOS application id),\ndeclared by the app so an installed instance's BFF can build the\ncorrect `{scheme}:/oauth2redirect` handoff. Empty when the app ships\nno native client."
+          },
           "roles": {
             "type": "array",
             "items": {
@@ -3496,6 +3512,13 @@
           },
           "media": {
             "description": "Media entries (APP-3): replaces the current media JSONB when\nsupplied."
+          },
+          "native_app_scheme": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app's native deep-link scheme. Pass `\"\"` to clear it."
           },
           "oauth_defaults": {
             "description": "New OAuth defaults, when changing them."

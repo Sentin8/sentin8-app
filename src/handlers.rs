@@ -61,6 +61,9 @@ pub struct AppRuntimeContext {
     pub sentin8_auth_domain: String,
     /// The env auth-domain override (absolute URL; empty = platform derivation).
     pub auth_domain: String,
+    /// The instance's native deep-link scheme (`{scheme}:/oauth2redirect`),
+    /// from the app's listing; empty when the app ships no native client.
+    pub native_app_scheme: String,
     /// Self-serve sign-up allowance.
     pub allow_signup: bool,
     /// The platform BFF domain.
@@ -326,6 +329,12 @@ pub struct StoreListingResponse {
     /// `{role, resolution, storage_key}`; bytes live in Sentin8:Storage.
     #[serde(default)]
     pub media: serde_json::Value,
+    /// The app's native deep-link scheme (its Android/iOS application id),
+    /// declared by the app so an installed instance's BFF can build the
+    /// correct `{scheme}:/oauth2redirect` handoff. Empty when the app ships
+    /// no native client.
+    #[serde(default)]
+    pub native_app_scheme: String,
 }
 
 /// Request to create a store listing.
@@ -370,6 +379,10 @@ pub struct CreateListingRequest {
     /// Category slugs (APP-3): replaces this listing's category rows.
     #[serde(default)]
     pub categories: Option<Vec<String>>,
+    /// The app's native deep-link scheme (its Android/iOS application id).
+    /// Optional; empty means the app ships no native client.
+    #[serde(default)]
+    pub native_app_scheme: Option<String>,
 }
 
 /// `POST /v1/app/store/listings` - create a store listing.
@@ -422,11 +435,13 @@ pub async fn create_listing(
         r#"INSERT INTO store_listings
               (app_name, app_slug, description, backend_url, supports_dcr,
                oauth_defaults, created_by, usr_id, visibility, env_id,
-               roles, default_signup_role, version, channel, media)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14)
+               roles, default_signup_role, version, channel, media,
+               native_app_scheme)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15)
            RETURNING id, app_name, app_slug, description, status, supports_dcr,
                      visibility, usr_id, created_by, env_id, created_at,
-                     roles, default_signup_role, version, channel, media"#,
+                     roles, default_signup_role, version, channel, media,
+                     native_app_scheme"#,
     )
     .bind(&req.app_name)
     .bind(&req.app_slug)
@@ -442,6 +457,7 @@ pub async fn create_listing(
     .bind(req.version.as_deref().unwrap_or("0.0.0"))
     .bind(req.channel.as_deref().unwrap_or("stable"))
     .bind(req.media.clone().unwrap_or(serde_json::json!([])))
+    .bind(req.native_app_scheme.as_deref().unwrap_or("").trim())
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -541,7 +557,7 @@ pub async fn list_listings(
     let rows = sqlx::query(
         r#"SELECT id, app_name, app_slug, description, status, supports_dcr, visibility,
                   usr_id, created_by, env_id, created_at, roles, default_signup_role,
-                  version, channel, media
+                  version, channel, media, native_app_scheme
              FROM store_listings
             WHERE status = 'published'
               AND ($1::text IS NULL OR app_slug IN (
@@ -594,7 +610,7 @@ pub async fn get_listing(
     let row = sqlx::query(
         r#"SELECT id, app_name, app_slug, description, status, supports_dcr, visibility,
                   usr_id, created_by, env_id, created_at, roles, default_signup_role,
-                  version, channel
+                  version, channel, native_app_scheme
              FROM store_listings WHERE id = $1"#,
     )
     .bind(id)
@@ -647,6 +663,9 @@ pub struct UpdateListingRequest {
     /// supplied.
     #[serde(default)]
     pub media: Option<serde_json::Value>,
+    /// The app's native deep-link scheme. Pass `""` to clear it.
+    #[serde(default)]
+    pub native_app_scheme: Option<String>,
     /// Category slugs (APP-3): replaces this listing's category rows when
     /// supplied (pass `[]` to clear).
     #[serde(default)]
@@ -701,7 +720,8 @@ pub async fn update_listing(
     // not visible under RLS → 404 (not 500).
     let cur = sqlx::query(
         r#"SELECT app_name, app_slug, description, backend_url, supports_dcr, oauth_defaults,
-                  status, visibility, env_id, roles, default_signup_role
+                  status, visibility, env_id, roles, default_signup_role,
+                  native_app_scheme
              FROM store_listings WHERE id = $1"#,
     )
     .bind(id)
@@ -760,11 +780,13 @@ pub async fn update_listing(
               SET app_name = $2, app_slug = $3, description = $4, backend_url = $5,
                   supports_dcr = $6, oauth_defaults = $7, status = $8, visibility = $9,
                   roles = $10, default_signup_role = $11, updated_at = now(),
-                  media = COALESCE($12, media)
+                  media = COALESCE($12, media),
+                  native_app_scheme = COALESCE($13, native_app_scheme)
             WHERE id = $1
           RETURNING id, app_name, app_slug, description, status, supports_dcr, visibility,
                     usr_id, created_by, env_id, created_at,
-                    roles, default_signup_role, version, channel, media"#,
+                    roles, default_signup_role, version, channel, media,
+                    native_app_scheme"#,
     )
     .bind(id)
     .bind(&app_name)
@@ -778,6 +800,7 @@ pub async fn update_listing(
     .bind(&roles_json)
     .bind(new_default_signup_role.as_deref())
     .bind(req.media.clone())
+    .bind(req.native_app_scheme.as_deref().map(str::trim))
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -1024,7 +1047,7 @@ pub async fn setup_instance(
         let mut tx = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context_ext(&mut tx, &a).await;
         let row = sqlx::query(
-            r#"SELECT l.app_slug, l.backend_url, l.version
+            r#"SELECT l.app_slug, l.backend_url, l.version, base.native_app_scheme
                  FROM store_listings base
                  JOIN LATERAL (
                     SELECT id, app_slug, backend_url, version
@@ -1043,6 +1066,16 @@ pub async fn setup_instance(
     };
     let app_slug: String = listing.get("app_slug");
     let _listing_backend_url: String = listing.get("backend_url");
+    // The app's native deep-link scheme: declared on the listing and
+    // snapshotted onto the instance, because the BFF resolves the scheme of
+    // the INSTANCE it is fronting (one BFF process serves many instances
+    // whose apps have different schemes). Empty = the app ships no native
+    // client; the BFF then refuses a native handoff for it.
+    let native_app_scheme: String = listing
+        .try_get::<String, _>("native_app_scheme")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     // Create instance record in sys.app_instances.
     // Use org/env slugs for readable hostnames instead of UUIDs.
     // Parse custom domain subdomain prefix (strip any https:// and TLD).
@@ -1093,8 +1126,8 @@ pub async fn setup_instance(
         let mut tx = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context(&mut tx, env_id).await;
         let row = sqlx::query(
-            r#"INSERT INTO sys.app_instances (org_id, env_id, app_slug, instance_name, instance_description, hostname, sentin8_bff_hostname, subdomain, domain_type, listing_id, status, auth_domain, allow_signup, group_gate)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'provisioning', $11, $12, $13)
+            r#"INSERT INTO sys.app_instances (org_id, env_id, app_slug, instance_name, instance_description, hostname, sentin8_bff_hostname, subdomain, domain_type, listing_id, status, auth_domain, native_app_scheme, allow_signup, group_gate)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'provisioning', $11, $12, $13, $14)
                RETURNING id, hostname, status"#,
         )
         .bind(org_id).bind(env_id).bind(&app_slug)
@@ -1105,6 +1138,7 @@ pub async fn setup_instance(
         .bind(domain_type)
         .bind(req.listing_id)
         .bind(if auth_domain.is_empty() { None } else { Some(&auth_domain) })
+        .bind(&native_app_scheme)
         .bind(req.allow_signup)
  // Declarative F-A gate mode (BFF design ). Listings don't declare
  // a gate mode yet - every installed app defaults to 'strict'
@@ -1924,7 +1958,8 @@ pub async fn runtime_context(
         sqlx::query(
             r#"SELECT i.id, i.org_id, i.env_id, i.app_slug, i.hostname, i.sentin8_bff_hostname,
                       i.subdomain, i.domain_type, i.instance_name, i.instance_description,
-                      i.status, i.feature_flags, i.oauth_client_id, i.auth_domain, i.allow_signup,
+                      i.status, i.feature_flags, i.oauth_client_id, i.auth_domain,
+                      i.native_app_scheme, i.allow_signup,
                       l.app_name, l.description, l.backend_url,
                       o.display_name AS org_name,
                       o.domain AS org_domain, o.slug AS org_slug
@@ -2013,12 +2048,16 @@ pub async fn runtime_context(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let native_app_scheme: String = row
+        .try_get::<String, _>("native_app_scheme")
+        .unwrap_or_default();
     let allow_signup: bool = row.try_get::<bool, _>("allow_signup").unwrap_or(true);
     Ok(Json(AppRuntimeContext {
         org_id: org_id.to_string(),
         env_id: env_id.to_string(),
         application_id: row.get::<Uuid, _>("id"),
         app_slug: row.get::<String, _>("app_slug"),
+        native_app_scheme,
         hostname: row.try_get::<String, _>("hostname").unwrap_or_default(),
         sentin8_auth_domain: env_auth_domain,
         auth_domain: auth_domain,
@@ -2095,6 +2134,7 @@ pub async fn get_instance_detail(
             r#"SELECT i.id, i.org_id, i.env_id, i.app_slug, i.instance_name, i.instance_description,
                       i.hostname, i.sentin8_bff_hostname, i.subdomain, i.domain_type, i.status, i.feature_flags,
                       i.env_vars_ref, i.oauth_client_id, i.listing_id, i.allowed_scopes, i.allowed_services,
+                      i.native_app_scheme,
                       l.app_name, l.backend_url, l.supports_dcr
                  FROM sys.app_instances i
                  LEFT JOIN store_listings l ON i.listing_id = l.id
@@ -2118,6 +2158,7 @@ pub async fn get_instance_detail(
         "oauth_client_id" : row.try_get::<String, _>("oauth_client_id").unwrap_or_default(),
         "listing_id" : row.try_get::<Uuid, _>("listing_id").unwrap_or_default(),
         "allowed_scopes" : row.try_get::<Vec<String>, _>("allowed_scopes").unwrap_or_default(),
+        "native_app_scheme" : row.try_get::<String, _>("native_app_scheme").unwrap_or_default(),
         "allowed_services" : row.try_get::<Vec<String>, _>("allowed_services").unwrap_or_default(),
         "app_name" : row.try_get::<String, _>("app_name").unwrap_or_default(),
         "backend_url" : row.try_get::<String, _>("backend_url").unwrap_or_default(),
@@ -2776,7 +2817,7 @@ pub async fn reconcile_instance(
     // `oauth_defaults.scopes` is empty, is refused rather than applied: an empty
     // set would strip an installed app of every scope it needs, which is a
     // worse outcome than leaving it as it is.
-    let (declared, fragment_services): (Vec<String>, Vec<String>) = {
+    let (declared, fragment_services, listing_scheme): (Vec<String>, Vec<String>, String) = {
         let mut conn = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context(&mut conn, env_id).await;
         let v: Option<serde_json::Value> =
@@ -2785,7 +2826,19 @@ pub async fn reconcile_instance(
                 .fetch_optional(&mut *conn)
                 .await
                 .map_err(err_db)?;
+        // The listing's native scheme rides the same reconcile: a brand change
+        // that renames the app's application id must reach the installed
+        // instance's BFF handoff, like the scopes reach its role and client.
+        let scheme: Option<String> = sqlx::query_scalar(
+            "SELECT native_app_scheme FROM store_listings WHERE app_slug = $1 LIMIT 1",
+        )
+        .bind(&app_slug)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(err_db)?
+        .flatten();
         conn.commit().await.map_err(err_db)?;
+        let listing_scheme = scheme.unwrap_or_default().trim().to_string();
         let listing_scopes: Vec<String> = v
             .and_then(|d| d.get("scopes").cloned())
             .and_then(|s| serde_json::from_value::<Vec<String>>(s).ok())
@@ -2825,7 +2878,7 @@ pub async fn reconcile_instance(
         let mut merged: Vec<String> = listing_scopes.into_iter().chain(fragment_scopes).collect();
         merged.sort();
         merged.dedup();
-        (merged, fragment_services)
+        (merged, fragment_services, listing_scheme)
     };
     if declared.is_empty() {
         return Err((
@@ -2863,12 +2916,14 @@ pub async fn reconcile_instance(
         set_tenant_context(&mut conn, env_id).await;
         sqlx::query(
             "UPDATE sys.app_instances \
-                SET allowed_scopes = $2, allowed_services = $3, updated_at = now() \
+                SET allowed_scopes = $2, allowed_services = $3, \
+                    native_app_scheme = $4, updated_at = now() \
               WHERE id = $1",
         )
         .bind(id)
         .bind(&declared)
         .bind(&services)
+        .bind(&listing_scheme)
         .execute(&mut *conn)
         .await
         .map_err(err_db)?;
@@ -2959,6 +3014,7 @@ pub async fn reconcile_instance(
         "services": services,
         "added": added,
         "removed": removed,
+        "native_app_scheme": listing_scheme,
         // The instance's own state is reconciled. Its OAuth client is NOT:
         // that row belongs to Auth, and RFC 7592 is the only way to change it.
         "auth_role_reprovisioned": role_name,
@@ -3166,6 +3222,9 @@ fn row_to_listing(row: &sqlx::postgres::PgRow) -> StoreListingResponse {
         media: row
             .try_get::<serde_json::Value, _>("media")
             .unwrap_or(serde_json::json!([])),
+        native_app_scheme: row
+            .try_get::<String, _>("native_app_scheme")
+            .unwrap_or_default(),
     }
 }
 
