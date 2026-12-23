@@ -111,6 +111,35 @@ impl AuthProvisioner {
         Ok(())
     }
 
+    /// Set a DCR client's signup policy (Auth owns the row).
+    ///
+    /// The app instance's `allow_signup` is the source of truth; the client
+    /// row Auth reads at authorize/sign-up is written through this verb (the
+    /// same owner-API shape as `client_scopes` - the App never touches
+    /// `auth.oauth_clients` directly).
+    ///
+    /// @param env_id - The env whose auth the client lives in.
+    /// @param client_id - The DCR client id.
+    /// @param allow_signup - Whether the client's users may self-register.
+    pub async fn client_signup(
+        &self,
+        env_id: uuid::Uuid,
+        client_id: &str,
+        allow_signup: bool,
+    ) -> anyhow::Result<()> {
+        self.post(
+            "/v1/admin/provision/client_signup",
+            env_id,
+            serde_json::json!({
+                "env_id": env_id,
+                "client_id": client_id,
+                "allow_signup": allow_signup,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// `POST /v1/admin/provision/role_nesting` - nest a role under a parent.
     ///
     /// @param env_id - The target env.

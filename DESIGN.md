@@ -204,6 +204,14 @@ erDiagram
   reads the INSTANCE's scheme when it builds a native handoff redirect - one
   BFF process fronts instances whose apps have different schemes, so a
   process-wide value cannot express it.
+- **Signup policy travels with the client.** An instance's `allow_signup`
+  (`sys.app_instances`) is the source of truth: `setup_instance` sends it
+  in the DCR registration (`RegisterRequest.allow_signup`) and
+  `reconcile_instance` re-syncs it through the Auth provisioning verb
+  (`POST /v1/admin/provision/client_signup`), so the client row Auth reads
+  at authorize and sign-up always mirrors the instance. Auth refuses a
+  sign-up landing on a client that does not admit one, and the hosted UI
+  renders no Sign up link for it (auth DESIGN §4 "Sign-up policy").
 - **Visibility-scoped RLS on `store_listings`** (visibility tiers):
   `public` → everyone; `env` → `env_id = current`; `usr` → owner subject
   or env-admin; all gated on `sentin8_context_initialized()`. Writes:

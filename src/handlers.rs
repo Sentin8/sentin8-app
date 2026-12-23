@@ -1396,6 +1396,7 @@ pub async fn setup_instance(
             redirect_uri.clone(),
             scopes.clone(),
             consent_required,
+            req.allow_signup,
         )
         .await
         {
@@ -1475,6 +1476,7 @@ pub async fn setup_instance(
                     "urn:ietf:params:oauth:grant-type:ciba",
                 ],
                 consent_required,
+                req.allow_signup,
                 client_jwks.as_ref(),
             )
             .await
@@ -2779,19 +2781,20 @@ pub async fn reconcile_instance(
 
     // The instance and its listing, read together so the app_slug and the
     // declaration cannot disagree between two round trips.
-    let (env_id, org_id, app_slug, client_id, old_scopes, auth_domain): (
+    let (env_id, org_id, app_slug, client_id, old_scopes, auth_domain, allow_signup): (
         Uuid,
         Uuid,
         String,
         Option<String>,
         Vec<String>,
         String,
+        bool,
     ) = {
         let mut conn = state.pool.begin().await.map_err(err_db)?;
         set_tenant_context_ext(&mut conn, &a).await;
         let row = sqlx::query(
             "SELECT env_id, org_id, app_slug, oauth_client_id, allowed_scopes, \
-                    coalesce(auth_domain, '') AS auth_domain \
+                    coalesce(auth_domain, '') AS auth_domain, allow_signup \
                FROM sys.app_instances WHERE id = $1",
         )
         .bind(id)
@@ -2810,6 +2813,7 @@ pub async fn reconcile_instance(
             row.try_get::<Vec<String>, _>("allowed_scopes")
                 .unwrap_or_default(),
             row.try_get::<String, _>("auth_domain").unwrap_or_default(),
+            row.try_get::<bool, _>("allow_signup").unwrap_or(true),
         )
     };
 
@@ -2987,6 +2991,18 @@ pub async fn reconcile_instance(
                     format!("reprovision client scopes: {e}"),
                 )
             })?;
+        // The signup policy rides the same reconcile: the instance is the
+        // source of truth and the client row Auth reads must mirror it (an
+        // instance turned staff-only must stop advertising sign-up).
+        provisioner
+            .client_signup(auth_env_id, cid, allow_signup)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("reprovision client signup policy: {e}"),
+                )
+            })?;
         client_updated = true;
     }
 
@@ -3008,6 +3024,7 @@ pub async fn reconcile_instance(
     );
 
     Ok(Json(serde_json::json!({
+        "allow_signup": allow_signup,
         "id": id,
         "app_slug": app_slug,
         "scopes": declared,
@@ -3629,6 +3646,7 @@ async fn register_signin_client_with_retry(
     redirect_uri: String,
     scopes: Vec<String>,
     consent_required: bool,
+    allow_signup: bool,
 ) -> Result<crate::dcr::OAuthClient, crate::dcr::DcrError> {
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(SIGNIN_CLIENT_RETRY_WINDOW_SECS);
@@ -3642,6 +3660,7 @@ async fn register_signin_client_with_retry(
             &scopes,
             &["authorization_code", "refresh_token"],
             consent_required,
+            allow_signup,
             None,
         )
         .await

@@ -65,6 +65,7 @@ pub async fn register_oauth_client(
         scopes,
         &["authorization_code", "refresh_token"],
         true,
+        true,
         None,
     )
     .await
@@ -88,6 +89,7 @@ pub async fn register_oauth_client_with_grants(
     scopes: &[String],
     grant_types: &[&str],
     consent_required: bool,
+    allow_signup: bool,
     client_jwks: Option<&serde_json::Value>,
 ) -> Result<OAuthClient, DcrError> {
     // Build the scope string: always include the OIDC baseline, then the
@@ -129,6 +131,10 @@ pub async fn register_oauth_client_with_grants(
         "token_endpoint_auth_method": "none",
         "scope": scope_str,
         "application_type": "web",
+        // The instance's signup policy rides the registration: it is the
+        // app that decides whether self-registration exists, and Auth's
+        // hosted UI and sign-up gate key on the client.
+        "allow_signup": allow_signup,
         "consent_required": consent_required,
     });
     // RFC 7591 inline jwks (the CIBA caller's signing key) - attach when the
