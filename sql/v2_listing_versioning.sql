@@ -41,7 +41,7 @@ CREATE OR REPLACE FUNCTION app.app_newest_listing(
     app_slug TEXT,
     backend_url TEXT,
     version TEXT
-) LANGUAGE plpgsql SECURITY DEFINER AS $fn$
+) LANGUAGE plpgsql SECURITY DEFINER SET search_path = app, public, pg_temp AS $fn$
 BEGIN
     RETURN QUERY
         SELECT l.id, l.app_slug, l.backend_url, l.version

@@ -66,9 +66,7 @@ DROP POLICY IF EXISTS app_store_listings_select ON app.store_listings;
 CREATE POLICY app_store_listings_select ON app.store_listings
     FOR SELECT USING (
         sentin8_context_initialized()
-        AND (
-            sentin8_bypass_rls()
-            OR (visibility = 'public')
+        AND ((visibility = 'public')
             OR (visibility = 'env'
                                AND env_id = sentin8_current_env_id())
             OR (visibility = 'usr' AND (
@@ -81,18 +79,14 @@ DROP POLICY IF EXISTS app_store_listings_insert ON app.store_listings;
 CREATE POLICY app_store_listings_insert ON app.store_listings
     FOR INSERT WITH CHECK (
         sentin8_context_initialized()
-        AND (
-            sentin8_bypass_rls()
-            OR usr_id = sentin8_current_subject_id()
+        AND (usr_id = sentin8_current_subject_id()
         )
     );
 DROP POLICY IF EXISTS app_store_listings_update ON app.store_listings;
 CREATE POLICY app_store_listings_update ON app.store_listings
     FOR UPDATE USING (
         sentin8_context_initialized()
-        AND (
-            sentin8_bypass_rls()
-            OR usr_id = sentin8_current_subject_id()
+        AND (usr_id = sentin8_current_subject_id()
         )
     );
 -- No DELETE policy on app.store_listings: listings are archived
