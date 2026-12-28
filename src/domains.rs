@@ -98,14 +98,14 @@ pub fn verify_domain(domain: &str, txt_record: &str) -> Result<bool, String> {
 }
 
 /// The CNAME record NAME a tenant must create for CNAME verification
-/// (APP-5): `{token}.verify.{domain}` - apex domains cannot carry TXT
+/// `{token}.verify.{domain}` - apex domains cannot carry TXT
 /// at the apex-adjacent name some DNS providers reserve, so a delegating
 /// tenant proves control by pointing a CNAME at the challenge host.
 pub fn cname_challenge_host(domain: &str, token: &str) -> String {
     format!("{token}.verify.{domain}")
 }
 
-/// Verify a CNAME challenge (APP-5): the caller resolves
+/// Verify a CNAME challenge the caller resolves
 /// `{token}.verify.{domain}` (e.g. via `dig CNAME {token}.verify.{domain}`)
 /// and submits the resolved target here. Verification passes when the
 /// target matches the platform's expected value

@@ -196,16 +196,16 @@ graph TD
 
 - Listing review/approval keeps the status field for v1; a review workflow is
   justified when multiple operators need approval gates.
-- Per-listing versioning is live (APP-4): a listing row is a
+- Per-listing versioning is live a listing row is a
   `(app_slug, channel)` release with an advisory `version`; install
   resolves the newest published version on the requested channel
   (`stable` default). Manifests may pin `version`/`channel`.
-- Listing media (APP-3): `store_listings.media` JSONB holds typed
+- Listing media `store_listings.media` JSONB holds typed
   by-reference entries (`{role, resolution, storage_key}`); bytes live in
   Sentin8:Storage under `app/{listing_id}/{role}.{ext}` - no blobs in
   tables. Categories are a `listing_categories (category, app_slug)` join
   table; `GET /v1/app/store/listings?category=` filters.
-- Domain verification supports TXT and CNAME (APP-5): the CNAME challenge
+- Domain verification supports TXT and CNAME the CNAME challenge
   asks the tenant to point `{token}.verify.{domain}` at the instance's
   platform hostname; the caller submits `{cname_token, cname_target}` on
   the domain-bind endpoint (wins over `txt_record` when both present).

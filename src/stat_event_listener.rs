@@ -119,7 +119,7 @@ pub struct StatEventListener {
 
 impl StatEventListener {
     /// Build a listener over the given Bus client. `stat` enables the
-    /// listing-metrics ingest (APP-1); `None` keeps the listener ACK-only
+    /// listing-metrics ingest; `None` keeps the listener ACK-only
     /// (tests, or boots where the stat token source is unavailable).
     pub fn new(bus: sentin8::bus::client::BusClient, stat: Option<StatIngest>) -> Self {
         Self { bus, stat }

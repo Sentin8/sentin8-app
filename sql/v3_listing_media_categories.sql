@@ -3,7 +3,7 @@
 -- SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:App
 -- SPDX-License-Identifier: Apache-2.0
 
--- ── APP-3: listing media + categories ──────────────────────────────────
+-- ── listing media + categories ──────────────────────────────────
 -- Media: typed entries stored BY REFERENCE - bytes live in Sentin8:Storage
 -- under `app/{listing_id}/{role}.{ext}`; the JSONB row holds only the
 -- reference (post DESIGN §5 secrets rule analog: no blobs in tables).

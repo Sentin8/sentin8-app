@@ -57,7 +57,7 @@ pub async fn build_state(
     // Story - background consumer of Bus `stat-pipeline` events that
     // surfaces app-usage metrics on store listings. Resilient: connection
     // failures are retried inside `run` with a 2s backoff. The stat ingest
-    // (APP-1) reuses the daily-telemetry M2M identity (scope
+    // reuses the daily-telemetry M2M identity (scope
     // `sentin8:stat:measure`); a failed DCR keeps the listener ACK-only.
     let stat_ingest = match crate::telemetry::build_stat_token(
         &config,

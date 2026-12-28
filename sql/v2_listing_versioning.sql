@@ -3,7 +3,7 @@
 -- SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:App
 -- SPDX-License-Identifier: Apache-2.0
 
--- ── APP-4: per-listing versioning (version + channel) ───────────────────
+-- ── per-listing versioning (version + channel) ───────────────────
 -- A listing row is now a (slug, channel) release: `version` orders
 -- releases within a channel, `channel` selects the release train
 -- (stable|beta|dev). Install resolves the newest published version for

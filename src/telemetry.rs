@@ -18,7 +18,7 @@ use crate::config::AppConfig;
 /// or loads stored credentials from the database on restart. Same pattern
 /// as `sentin8::bus::client::build_with_dcr` and `tls/src/traffic.rs`.
 /// Build the shared stat M2M token source + base URL for the App stat
-/// integration (APP-1: the listener's listing-metrics ingest). The
+/// integration (the listener's listing-metrics ingest). The
 /// `app` M2M workload already carries `sentin8:stat:measure` - the same
 /// identity the daily telemetry uses.
 /// Build the cert-presenting Stat ingest transport for the app workload

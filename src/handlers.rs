@@ -231,7 +231,7 @@ async fn require_target_env_access(
         .await;
     let member: Option<(bool,)> = sqlx::query_as(
         // Schema-qualified: the RBAC tables live in the `auth` schema and
-        // this service's PG role search_path (APPINST-RBAC-1:
+        // this service's PG role search_path (
         // `app, sentin8, public` for sentin8_app_service) does NOT
         // include it - the unqualified reference failed the app
         // install with `relation "user_roles" does not exist`.
@@ -286,7 +286,7 @@ async fn resolve_target_env(
 /// Allowed visibility values for store listings (Epic 15.5 - 'usr' added).
 const VISIBILITIES: &[&str] = &["usr", "env", "public"];
 
-/// Allowed release channels for store listings (APP-4): install resolves
+/// Allowed release channels for store listings install resolves
 /// the newest published version on the requested channel.
 const CHANNELS: &[&str] = &["stable", "beta", "dev"];
 
@@ -321,11 +321,11 @@ pub struct StoreListingResponse {
     /// Role name auto-assigned to a new env-realm user at sign-up.
     /// Must be one of the names in `roles`. Null = no auto-assignment.
     pub default_signup_role: Option<String>,
-    /// Release version of this listing row (APP-4; default `0.0.0`).
+    /// Release version of this listing row (default `0.0.0`).
     pub version: String,
-    /// Release channel (APP-4): `stable|beta|dev`.
+    /// Release channel `stable|beta|dev`.
     pub channel: String,
-    /// Media entries (APP-3): typed by-reference descriptors
+    /// Media entries typed by-reference descriptors
     /// `{role, resolution, storage_key}`; bytes live in Sentin8:Storage.
     #[serde(default)]
     pub media: serde_json::Value,
@@ -364,19 +364,19 @@ pub struct CreateListingRequest {
     /// Must match one of the names in `roles`. Optional.
     #[serde(default)]
     pub default_signup_role: Option<String>,
-    /// Release version of this listing row (APP-4). Optional, default
+    /// Release version of this listing row. Optional, default
     /// `0.0.0`.
     #[serde(default)]
     pub version: Option<String>,
-    /// Release channel (APP-4): `stable|beta|dev`. Optional, default
+    /// Release channel `stable|beta|dev`. Optional, default
     /// `stable`.
     #[serde(default)]
     pub channel: Option<String>,
-    /// Media entries (APP-3): typed by-reference descriptors -
+    /// Media entries typed by-reference descriptors -
     /// `{role, resolution, storage_key}`; bytes live in Sentin8:Storage.
     #[serde(default)]
     pub media: Option<serde_json::Value>,
-    /// Category slugs (APP-3): replaces this listing's category rows.
+    /// Category slugs replaces this listing's category rows.
     #[serde(default)]
     pub categories: Option<Vec<String>>,
     /// The app's native deep-link scheme (its Android/iOS application id).
@@ -462,7 +462,7 @@ pub async fn create_listing(
     .await
     .map_err(err_db)?;
     let listing = row_to_listing(&row);
-    // APP-3: write the category rows in the SAME transaction - a listing's
+    // write the category rows in the SAME transaction - a listing's
     // categories are part of its domain change (replacing the set is
     // delete-then-insert; UNIQUE (category, app_slug) makes it idempotent).
     if let Some(cats) = &req.categories {
@@ -513,10 +513,10 @@ pub async fn create_listing(
 /// `public` tiers deliberately admit rows that do not match the caller's
 /// org_id. We only filter `status = 'published'` (business rule) and rely on
 /// the visibility-scoped RLS policy to admit the right rows.
-/// Query for `GET /v1/app/store/listings` (APP-3).
+/// Query for `GET /v1/app/store/listings`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct StoreListQuery {
-    /// Filter by category slug (APP-3) - listings carrying this category.
+    /// Filter by category slug - listings carrying this category.
     #[serde(default)]
     pub category: Option<String>,
 }
@@ -533,7 +533,7 @@ pub struct StoreListQuery {
     tag = "app",
 )]
 /// List published store listings visible to the caller (RLS-scoped).
-/// `?category=` filters to listings carrying that category (APP-3).
+/// `?category=` filters to listings carrying that category.
 pub async fn list_listings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -659,14 +659,14 @@ pub struct UpdateListingRequest {
     /// Pass `null` to clear, or omit to keep the current value.
     #[serde(default, deserialize_with = "deserialize_optional_field")]
     pub default_signup_role: Option<Option<String>>,
-    /// Media entries (APP-3): replaces the current media JSONB when
+    /// Media entries replaces the current media JSONB when
     /// supplied.
     #[serde(default)]
     pub media: Option<serde_json::Value>,
     /// The app's native deep-link scheme. Pass `""` to clear it.
     #[serde(default)]
     pub native_app_scheme: Option<String>,
-    /// Category slugs (APP-3): replaces this listing's category rows when
+    /// Category slugs replaces this listing's category rows when
     /// supplied (pass `[]` to clear).
     #[serde(default)]
     pub categories: Option<Vec<String>>,
@@ -805,7 +805,7 @@ pub async fn update_listing(
     .await
     .map_err(err_db)?;
     let listing_env_id: Option<Uuid> = row.get("env_id");
-    // APP-3: replace the category rows when supplied (same tx).
+    // replace the category rows when supplied (same tx).
     if let Some(cats) = &req.categories {
         sqlx::query("DELETE FROM listing_categories WHERE app_slug = $1")
             .bind(&app_slug)
@@ -915,7 +915,7 @@ pub async fn archive_listing(
 pub struct SetupRequest {
     /// The listing being installed.
     pub listing_id: Uuid,
-    /// Release channel to install from (APP-4). Defaults to `stable`;
+    /// Release channel to install from. Defaults to `stable`;
     /// resolves the newest published version for the listing's slug on
     /// this channel.
     #[serde(default)]
@@ -1026,7 +1026,7 @@ pub async fn setup_instance(
         (org_id, org_slug, org_domain, env_slug)
     };
     // Fetch listing for app_slug + backend_url. The requested channel
-    // (APP-4) resolves the NEWEST published version for the listing's slug
+    // resolves the NEWEST published version for the listing's slug
     // on that channel - a slug alone no longer identifies a release row.
     // Same-connection tenant context (app DESIGN §5 cross-cutting):
     // `store_listings` is visibility-scoped RLS and the SELECT policy
@@ -1186,7 +1186,7 @@ pub async fn setup_instance(
         row
     };
 
-    // TLS-EXPOSURE-1 (acme DESIGN §4.1b): publish this instance's
+    // (acme DESIGN §4.1b): publish this instance's
     // certificate exposure. A `public` listing is installed for
     // unmanaged browsers, so its hostnames must be served by a public CA;
     // `env`/`usr` listings stay on the platform CA. Best-effort: a Valkey
@@ -1342,7 +1342,7 @@ pub async fn setup_instance(
         // the installer's tenant context. The redirect_uri is the BFF
         // callback for this instance.
         //
-        // BFF-6 (app DESIGN §10): when the listing declares an
+        // (app DESIGN §10): when the listing declares an
         // `oauth_defaults.redirect_uris` allow-list, the derived callback MUST
         // match one of its entries exactly - the listing author decides where
         // post-login redirects may land; a mismatch FAILS the install (the
@@ -1502,7 +1502,7 @@ pub async fn setup_instance(
 
     // Story - provision the instance group + role in Auth.
     // Creates ( - names embed the instance UUID; the display-name
-    // snake_case form is retired, AUTH-3):
+    // snake_case form is retired):
     // 1. sentin8_auth_role: sentin8:app:{instance_id}:role (permissions = listing's oauth_defaults.scopes)
     // 2. sentin8_auth_group: sentin8:app:{instance_id}
     // 3. sentin8_auth_group_roles: assigns the role to the group
@@ -2176,13 +2176,13 @@ pub struct UpdateDomainRequest {
     /// The DNS TXT record value retrieved by App from the customer's DNS.
     #[serde(default)]
     pub txt_record: Option<String>,
-    /// APP-5 (CNAME challenge): the resolved target of
+    /// (CNAME challenge): the resolved target of
     /// `{token}.verify.{domain}` as retrieved by the caller's DNS lookup.
     /// Pass together with `cname_token`; wins over `txt_record` when both
     /// are present.
     #[serde(default)]
     pub cname_target: Option<String>,
-    /// APP-5: the challenge token previously generated for this domain
+    /// the challenge token previously generated for this domain
     /// (`sentin8-verify-<32-hex>`).
     #[serde(default)]
     pub cname_token: Option<String>,
@@ -2224,7 +2224,7 @@ pub async fn update_instance_domain(
             "custom_domain must not be empty".into(),
         ));
     }
-    // Story - verify DNS TXT record if provided. APP-5: a CNAME challenge
+    // Story - verify DNS TXT record if provided.: a CNAME challenge
     // (`cname_token` + `cname_target`) is the alternate proof - the tenant
     // points `{token}.verify.{domain}` at the instance's platform hostname.
     let verified = if let (Some(token), Some(target)) = (&req.cname_token, &req.cname_target) {
