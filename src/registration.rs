@@ -100,7 +100,7 @@ const POLICIES: &[PolicySetDecl] = &[
     PolicySetDecl {
         policy_set_name: "scope-mirror",
         description: "Action-granular scope permits for sentin8:app over the LIVE effective scope set. Enforced - step 5 is the only gate.",
-        policies: "permit(principal, action == Action::\"sentin8:app:instances:read\", resource) when { principal.scopes.contains(\"sentin8:app:instances:read\") };\npermit(principal, action == Action::\"sentin8:app:instances:read\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:instances:write\", resource) when { principal.scopes.contains(\"sentin8:app:instances:write\") };\npermit(principal, action == Action::\"sentin8:app:instances:write\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:instances:admin\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:store:read\", resource) when { principal.scopes.contains(\"sentin8:app:store:read\") };\npermit(principal, action == Action::\"sentin8:app:store:read\", resource) when { principal.scopes.contains(\"sentin8:app:store:admin\") };\npermit(principal, action == Action::\"sentin8:app:store:admin\", resource) when { principal.scopes.contains(\"sentin8:app:store:admin\") };",
+        policies: "permit(principal, action == Action::\"sentin8:app:instances:read\", resource) when { principal.scopes.contains(\"sentin8:app:instances:read\") };\npermit(principal, action == Action::\"sentin8:app:instances:read\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:instances:write\", resource) when { principal.scopes.contains(\"sentin8:app:instances:write\") };\npermit(principal, action == Action::\"sentin8:app:instances:write\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:instances:admin\", resource) when { principal.scopes.contains(\"sentin8:app:instances:admin\") };\npermit(principal, action == Action::\"sentin8:app:store:read\", resource) when { principal.scopes.contains(\"sentin8:app:store:read\") };\npermit(principal, action == Action::\"sentin8:app:store:read\", resource) when { principal.scopes.contains(\"sentin8:app:store:admin\") };\npermit(principal, action == Action::\"sentin8:app:store:admin\", resource) when { principal.scopes.contains(\"sentin8:app:store:admin\") };\npermit(principal, action == Action::\"sentin8:app:steps:execute\", resource) when { principal.scopes.contains(\"sentin8:app:steps:execute\") };",
         schema: None,
         mode: "enforced",
         default_enabled: true,
@@ -137,6 +137,13 @@ const M2M_GRANTS: &[sentin8::registration::M2mGrant] = &[
             "sentin8:stat:measure",
             "sentin8:auth:admin:write",
         ],
+    },
+    // Flow proxy-back step execution: the `sentin8-flow-proxy-back`
+    // workload certificate presents this owner-granted scope to
+    // `POST /v1/internal/steps/execute`.
+    sentin8::registration::M2mGrant {
+        workload: "sentin8-flow-proxy-back",
+        scopes: &["sentin8:app:steps:execute"],
     },
     sentin8::registration::M2mGrant {
         workload: "app",
@@ -189,6 +196,8 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
             // Policy-admin surface (policy design ; per-service scope).
             AdminScope::Tuple("sentin8:app:admin", "sentin8:app:policy:read"),
             AdminScope::Tuple("sentin8:app:admin", "sentin8:app:policy:write"),
+            // Flow proxy-back step execution (internal route gate).
+            AdminScope::Tuple("sentin8:app:admin", "sentin8:app:steps:execute"),
         ],
         error_codes: &[],
         consent_providers: &[],

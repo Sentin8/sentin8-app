@@ -22,6 +22,27 @@ pub async fn verify_token(
     sentin8::auth::client::verify_bearer_token(&config.auth_client, headers).await
 }
 
+/// Certificate-first authentication with a bearer fallback (auth DESIGN
+/// §4.3f). An enrolled platform workload presents its Acme client
+/// certificate in the TLS handshake; the TLS layer CA-verifies it and
+/// injects `X-Sentin8-Client-Cert-Subject` (client-supplied copies are
+/// stripped), and the boot-loaded registry map is the authorization
+/// record. Bearer tokens remain the fallback for user/delegated callers.
+pub async fn verify_cert_or_token(
+    registry: &sentin8::auth::workload_registry::WorkloadMap,
+    config: &AppConfig,
+    headers: &HeaderMap,
+) -> Result<AuthContext, (StatusCode, String)> {
+    match sentin8::auth::client::resolve_workload_identity(registry, headers).await? {
+        Some(identity) => {
+            let mut a = AuthContext::from_workload(identity, None);
+            a.claims.iss = config.sentin8_auth_issuer.clone();
+            Ok(a)
+        }
+        None => verify_token(config, headers).await,
+    }
+}
+
 /// Require any of the given scopes (platform admins bypass).
 pub async fn require_any_scope(
     config: &AppConfig,

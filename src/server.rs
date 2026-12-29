@@ -41,6 +41,22 @@ pub async fn build_state(
     // + stat emitter). Services only CONSUME it - no second engine.
     let policy_engine = core.admin.policy.clone();
 
+    // The boot-loaded workload registry map: the authorization record for
+    // certificate-identity callers (Flow's proxy-back step call presents
+    // the `sentin8-flow-proxy-back` certificate). Unavailable at boot →
+    // fail-closed until the next boot (same posture as flow).
+    let workload_registry = match sentin8::auth::workload_registry::WorkloadMap::boot_load(
+        "sentin8:app",
+    )
+    .await
+    {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!(error = %e, "app: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot");
+            sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("sentin8:app")
+        }
+    };
+
     let state = crate::handlers::AppState {
         config: Arc::new(config.clone()),
         pool: core.pool.clone(),
@@ -52,6 +68,7 @@ pub async fn build_state(
             policy: policy_engine.clone(),
             auth_client: Arc::new(config.auth_client.clone()),
         },
+        workload_registry,
     };
 
     // Story - background consumer of Bus `stat-pipeline` events that

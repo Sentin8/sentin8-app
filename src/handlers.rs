@@ -129,6 +129,11 @@ pub struct AppState {
     pub policy: Arc<crate::policy::Engine>,
     /// Shared Sentin8:Policy admin surface .
     pub admin: sentin8::shield::admin::SharedAdminState,
+    /// The workload registry map (`m2m:workloads`), boot-loaded: the
+    /// authorization record for the certificate-identity path (Flow's
+    /// proxy-back step call presents the `sentin8-flow-proxy-back`
+    /// certificate).
+    pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
 }
 
 /// App-declared security role (Story: app-declared scopes + roles).
@@ -3046,6 +3051,11 @@ pub async fn reconcile_instance(
 // ── Flow internal endpoint (Story) ──────────────────────────────
 
 /// `POST /v1/internal/steps/execute` - App step handler called by Flow (proxy-back).
+///
+/// Gated on a verified identity (Flow's `sentin8-flow-proxy-back` workload
+/// certificate, or a bearer token) holding `sentin8:app:steps:execute`
+/// (DESIGN.md §4, hardening §3.20) - an anonymous caller can no longer drive
+/// a step (the KYC stub answers `pass`).
 #[utoipa::path(
     post,
     path = "/v1/internal/steps/execute",
@@ -3053,12 +3063,25 @@ pub async fn reconcile_instance(
     responses(
         (status = 200, description = "Step executed", body = StepExecuteResponse),
         (status = 400, description = "Invalid step"),
+        (status = 401, description = "No verified workload certificate or bearer token"),
+        (status = 403, description = "Caller lacks sentin8:app:steps:execute"),
     ),
+    security(),
     tag = "app",
 )]
 pub async fn execute_internal_step(
+    State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<StepExecuteRequest>,
 ) -> Result<Json<StepExecuteResponse>, (StatusCode, String)> {
+    let a = auth::verify_cert_or_token(&state.workload_registry, &state.config, &headers).await?;
+    crate::policy::require_policy(
+        &state.policy,
+        &a,
+        &headers,
+        sentin8::shield::EvalTarget::new("sentin8:app:steps:execute"),
+    )
+    .await?;
     let resp = steps::execute_step(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok(Json(resp))
 }
